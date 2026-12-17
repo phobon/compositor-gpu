@@ -564,6 +564,11 @@ Asked for by Ben 2026-12-17 ("just a thicker outline"):
   effects carry a faint dashed line, not on the selected ones.
 - A selection scrolled out of view gets a chip at that edge ("↑ Image ·
   gravitics") that scrolls back to it.
+- The dimming is 70% black. The tree uses the page's states: a selected
+  row is filled with the brand colour like the frame's tag (white text,
+  glyphs on white), a hovered row has the hover outline's thin brand
+  line, and hovering an element on the page marks its row too
+  (`hoverOn` / `hoverOff`, `markHoverRow`).
 
 ## Open questions
 

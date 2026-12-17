@@ -54,7 +54,7 @@ ${GLYPH_CSS}
 /* The dimming outside the selection. */
 .spot { position: fixed; z-index: 2147483647; inset: 0; width: 100vw; height: 100vh;
   pointer-events: none; }
-.spot path { fill: rgb(6 6 9 / 0.55); }
+.spot path { fill: rgb(6 6 9 / 0.7); }
 .spot.fade { animation: spotin 220ms ease-out; }
 @keyframes spotin { from { opacity: 0; } }
 .ed.preview .spot, .ed.comparing .spot { display: none; }
@@ -221,9 +221,19 @@ ${GLYPH_CSS}
 .trow { display: flex; align-items: center; gap: 6px; height: 28px;
   padding: 0 6px 0 8px; border-radius: var(--r-sm);
   cursor: pointer; color: var(--fg-2); user-select: none; }
-.trow:hover { background: var(--hover); color: var(--fg); }
-.trow[aria-selected="true"] { background: rgb(139 124 246 / 0.16); color: var(--fg);
-  box-shadow: inset 0 0 0 1px rgb(139 124 246 / 0.4); }
+/* The same states as on the page: hover is a thin brand line (on the
+   row or its element), the selection is filled like the frame's tag. */
+.trow:hover, .trow.hover { background: rgb(139 124 246 / 0.08); color: var(--fg);
+  box-shadow: inset 0 0 0 1px rgb(139 124 246 / 0.9); }
+.trow[aria-selected="true"] { background: var(--brand); color: #fff;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.3); }
+.trow[aria-selected="true"]:hover, .trow[aria-selected="true"].hover {
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.6), 0 2px 8px rgb(0 0 0 / 0.3); }
+.trow[aria-selected="true"] .tk, .trow[aria-selected="true"] .tl { color: #fff; }
+.trow[aria-selected="true"] .tl { opacity: 0.75; }
+.trow[aria-selected="true"] .glyph { color: #fff; background: rgb(255 255 255 / 0.2);
+  box-shadow: none; }
+.trow[aria-selected="true"] .badge { background: rgb(255 255 255 / 0.2); color: #fff; }
 .trow.dim .tl { color: var(--muted-fg); }
 .trow.page { margin-bottom: 4px; }
 .trow.page .tl { font-family: inherit; font-weight: 500; color: var(--fg-2); }
@@ -236,8 +246,9 @@ ${GLYPH_CSS}
 .tl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--muted-fg); }
 .trow > .i { flex: none; color: var(--muted-fg); }
-.trow[aria-selected="true"] > .i { color: var(--brand); }
+.trow[aria-selected="true"] > .i { color: #fff; }
 .trow.dim .tk { color: var(--fg-2); }
+.trow.dim[aria-selected="true"] .tk, .trow.dim[aria-selected="true"] .tl { color: #fff; }
 .tgroup { appearance: none; display: flex; align-items: center; gap: 6px; width: 100%;
   height: 28px; margin-top: 8px; padding: 0 6px; border: 0; border-radius: var(--r-sm);
   background: none; color: var(--muted-fg); font-size: 11px; font-weight: 500;

@@ -402,6 +402,8 @@ class OnPageEditor implements Editor {
   })
   private treeKey = ''
   private treeRows = new Map<Element | 'page', HTMLElement>()
+  /** The tree row marked as hovered (the page's hover outline). */
+  private hoverRow: HTMLElement | null = null
   /** The tree's "Other layers" group is open. */
   private showOthers = false
   /** Scroll the selection's tree row into view on the next render. */
@@ -526,7 +528,7 @@ class OnPageEditor implements Editor {
     this.catcher.addEventListener('pointerleave', () => {
       this.point = null
       this.hovered = null
-      this.hoverBox.hidden = true
+      this.hoverOff()
     })
     this.catcher.addEventListener('click', (e) => {
       e.preventDefault()
@@ -1167,7 +1169,7 @@ class OnPageEditor implements Editor {
     this.previewBtn.setAttribute('aria-pressed', String(on))
     if (on) {
       this.hovered = null
-      this.hoverBox.hidden = true
+      this.hoverOff()
     }
   }
 
@@ -1394,7 +1396,7 @@ class OnPageEditor implements Editor {
     const hit = p ? this.hit(p[0], p[1]) : null
     if (!hit) {
       this.hovered = null
-      this.hoverBox.hidden = true
+      this.hoverOff()
       return
     }
     const chain: Element[] = []
@@ -1416,7 +1418,7 @@ class OnPageEditor implements Editor {
     this.depth = Math.max(-i, Math.min(chain.length - 1 - i, this.depth))
     const el = chain[i + this.depth] ?? hit
     this.hovered = el
-    this.place(this.hoverBox, el, this.hoverText(el))
+    this.hoverOn(el, this.hoverText(el))
   }
 
   /** The hover outline's label: what it is, and its effects. */
@@ -1458,6 +1460,26 @@ class OnPageEditor implements Editor {
       box.classList.toggle('small', r.width < 72 || r.height < 28)
     }
     box.hidden = false
+  }
+
+  /** Outline `el` as hovered, here and on its tree row. */
+  private hoverOn(el: Element | null, text?: string): void {
+    this.place(this.hoverBox, el, text)
+    this.markHoverRow(el)
+  }
+
+  private hoverOff(): void {
+    this.hoverBox.hidden = true
+    this.markHoverRow(null)
+  }
+
+  private markHoverRow(el: Element | null): void {
+    const row = el ? (this.treeRows.get(el) ?? null) : null
+    if (row !== this.hoverRow) {
+      this.hoverRow?.classList.remove('hover')
+      row?.classList.add('hover')
+      this.hoverRow = row
+    }
   }
 
   /** Faint outlines on the elements that carry config effects (not
@@ -1651,7 +1673,7 @@ class OnPageEditor implements Editor {
     this.treeFilter.addEventListener('input', () => this.renderTree())
     this.treeList.addEventListener('pointerleave', () => {
       if (this.pal.hidden) {
-        this.hoverBox.hidden = true
+        this.hoverOff()
       }
     })
     this.tree.append(
@@ -1833,7 +1855,7 @@ class OnPageEditor implements Editor {
     if (el) {
       row.addEventListener('pointerenter', () => {
         if (!this.preview) {
-          this.place(this.hoverBox, el, describe(el))
+          this.hoverOn(el, describe(el))
         }
       })
     }
@@ -2196,7 +2218,7 @@ class OnPageEditor implements Editor {
   private closePalette(): void {
     this.pal.hidden = true
     if (this.sel === null) {
-      this.hoverBox.hidden = true
+      this.hoverOff()
     }
   }
 
@@ -2357,9 +2379,9 @@ class OnPageEditor implements Editor {
     }
     const el = this.palItems[this.palIndex]?.el ?? null
     if (el) {
-      this.place(this.hoverBox, el, describe(el))
+      this.hoverOn(el, describe(el))
     } else {
-      this.hoverBox.hidden = true
+      this.hoverOff()
     }
   }
 
