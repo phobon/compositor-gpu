@@ -29,7 +29,7 @@ const pass = fx.pass({
     amount: { type: 'f32', default: 24, min: 0, max: 96 }
   },
   fragment: /* wgsl */ `
-    fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) -> vec4f {
+    fn effect(uv : vec2f) -> vec4f {
       if (params.mode < 0.5) {
         // Push content back along the stroke.
         let t = trail(uv);

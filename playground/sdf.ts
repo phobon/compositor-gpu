@@ -23,27 +23,31 @@ await compositor.ready
 const fx = createEffects(compositor)
 
 const make = (): Glow[] => [
-  glow(fx, document.getElementById('word') as Element, {
+  glow(fx, {
+    target: document.getElementById('word') as Element,
     color: '#ffffff',
     glowColor: '#7aa2ff',
     glow: 18,
     offset: 4
   }),
-  glow(fx, document.getElementById('card') as Element, {
+  glow(fx, {
+    target: document.getElementById('card') as Element,
     color: '#ff8a5c',
     glowColor: '#ff8a5c',
     width: 3,
     offset: 6,
     glow: 14
   }),
-  glow(fx, document.getElementById('icon') as Element, {
+  glow(fx, {
+    target: document.getElementById('icon') as Element,
     color: '#ffcf5c',
     glowColor: '#ffcf5c',
     width: 0,
     glow: 16,
     strength: 0.9
   }),
-  glow(fx, document.getElementById('pic') as Element, {
+  glow(fx, {
+    target: document.getElementById('pic') as Element,
     color: '#9cf2c8',
     glowColor: '#3fd69a',
     width: 2,

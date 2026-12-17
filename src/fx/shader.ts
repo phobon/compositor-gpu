@@ -21,12 +21,17 @@ export const EffectData = d
     time: d.f32,
     /** s since this effect was last enabled. */
     elapsed: d.f32,
-    /** Visible viewport, device px. */
+    /** The visible viewport (a region pass: the element's box), CSS px. */
     viewport: d.vec2f,
-    /** One device px in uv (1 / viewport). */
+    /** The same, device px. */
+    size_px: d.vec2f,
+    /** One device px in uv (1 / size_px). */
     texel: d.vec2f,
-    /** The viewport's document-space origin, CSS px. */
+    /** The real document scroll, CSS px. */
     scroll: d.vec2f,
+    /** Where uv (0, 0) is on the page, CSS px: the viewport's top-left,
+     * or a region pass's element box's. */
+    page_origin: d.vec2f,
     dpr: d.f32,
     /** Runtime: device px per output texel (1 unless the stage is
      * downsampled; 0 is read as 1). */
@@ -41,8 +46,6 @@ export const EffectData = d
     dst_origin: d.vec2f,
     /** Runtime: 1 / src texture size. */
     src_texel: d.vec2f,
-    /** Runtime: the real document scroll, CSS px. */
-    page_scroll: d.vec2f,
     /** Runtime: region group opacity (1 fullscreen). */
     alpha: d.f32,
     /** Runtime: device px per source texel (as scale). */
@@ -68,7 +71,7 @@ const BINDINGS_WGSL = /* wgsl */ `
 // clamped half a texel inside its valid region (edge texels repeat; a
 // pooled texture can be larger than what was drawn into it).
 fn src_uv(uv : vec2f) -> vec2f {
-  let p = (fx.origin + uv * fx.viewport - fx.src_origin) / max(fx.src_scale, 1.0);
+  let p = (fx.origin + uv * fx.size_px - fx.src_origin) / max(fx.src_scale, 1.0);
   return clamp(p, vec2f(0.5), fx.src_size - 0.5) * fx.src_texel;
 }
 
@@ -80,20 +83,20 @@ fn sample(uv : vec2f) -> vec4f {
 
 // Viewport CSS px -> uv (the pointer's pos/follow).
 fn viewport_to_uv(p : vec2f) -> vec2f {
-  return page_to_uv(p + fx.page_scroll);
+  return page_to_uv(p + fx.scroll);
 }
 
 // Page (document) CSS px -> uv (pointer.page, clicks).
 fn page_to_uv(p : vec2f) -> vec2f {
-  return (p - fx.scroll) * fx.dpr / fx.viewport;
+  return (p - fx.page_origin) * fx.dpr / fx.size_px;
 }
 
 // uv -> page / viewport CSS px (the inverses of the two above).
 fn uv_to_page(uv : vec2f) -> vec2f {
-  return fx.scroll + uv * fx.viewport / fx.dpr;
+  return fx.page_origin + uv * fx.size_px / fx.dpr;
 }
 fn uv_to_viewport(uv : vec2f) -> vec2f {
-  return uv_to_page(uv) - fx.page_scroll;
+  return uv_to_page(uv) - fx.scroll;
 }
 `
 
@@ -106,7 +109,7 @@ fn fx_vs(@builtin(vertex_index) vi : u32) -> @builtin(position) vec4f {
 
 @fragment
 fn fx_fs(@builtin(position) pos : vec4f) -> @location(0) vec4f {
-  let uv = (pos.xy * max(fx.scale, 1.0) + fx.dst_origin - fx.origin) / fx.viewport;
+  let uv = (pos.xy * max(fx.scale, 1.0) + fx.dst_origin - fx.origin) / fx.size_px;
   return fx_call(uv);
 }
 
@@ -114,7 +117,7 @@ fn fx_fs(@builtin(position) pos : vec4f) -> @location(0) vec4f {
 // element's own opacity.
 @fragment
 fn fx_fs_over(@builtin(position) pos : vec4f) -> @location(0) vec4f {
-  let uv = (pos.xy + fx.dst_origin - fx.origin) / fx.viewport;
+  let uv = (pos.xy + fx.dst_origin - fx.origin) / fx.size_px;
   return fx_call(uv) * fx.alpha;
 }
 `
@@ -154,7 +157,7 @@ fn overlay(uv : vec2f) -> vec4f {
     return vec4f(0.0);
   }
   let size = vec2i(textureDimensions(fx_overlay));
-  let p = vec2i(floor(fx.origin + uv * fx.viewport));
+  let p = vec2i(floor(fx.origin + uv * fx.size_px));
   return textureLoad(fx_overlay, clamp(p, vec2i(0), size - 1), 0);
 }
 
@@ -251,48 +254,77 @@ export function isTgpuFn(f: unknown): f is TgpuFnLike {
   return o.resourceType === 'function' && Array.isArray(o.shell?.argTypes)
 }
 
+/** The long form's argument types (`effect(uv, src, smp)`). */
 const SIGNATURE = ['vec2f', 'texture_2d', 'sampler']
 
+/** `fn effect(<name> : vec2f) -> ...`: the short form, uv only. */
+const SHORT_EFFECT = /\bfn\s+effect\s*\(\s*[A-Za-z_]\w*\s*:\s*vec2f\s*\)/
+
 /**
- * WGSL defining `fn effect` for `fragment`. A tgpu.fn is resolved by
- * TypeGPU behind a wrapper `effect` that calls it; it must take
- * (vec2f, texture_2d<f32>, sampler) and return vec4f. Null (and an
- * error logged under `name`) when it doesn't fit or fails to resolve.
+ * WGSL defining `fn effect(uv, src, smp) -> vec4f` (what the entry points
+ * call) for `fragment`, or an error. `fragment` may define the short form,
+ * `fn effect(uv : vec2f) -> vec4f`, which is renamed and wrapped; a
+ * tgpu.fn may take `(vec2f)` or `(vec2f, texture2d, sampler)` and return
+ * vec4f, and is resolved by TypeGPU behind a wrapper that calls it.
  */
-export function effectSource(fragment: Fragment, name: string): string | null {
+function resolveEffect(
+  fragment: Fragment
+): { wgsl: string } | { error: string } {
   if (typeof fragment === 'string') {
-    return fragment
+    if (!SHORT_EFFECT.test(fragment)) {
+      return { wgsl: fragment }
+    }
+    return {
+      wgsl:
+        fragment.replace(/\bfn\s+effect\s*\(/, 'fn fx_effect_uv(') +
+        '\nfn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) ' +
+        '-> vec4f {\n  return fx_effect_uv(uv);\n}\n'
+    }
   }
   if (!isTgpuFn(fragment)) {
-    log.error(`fx:${name}: fragment is neither WGSL nor a tgpu.fn`)
-    return null
+    return { error: 'fragment is neither WGSL nor a tgpu.fn' }
   }
   const args = fragment.shell.argTypes.map((t) => t.type)
-  const ok =
-    args.length === 3 &&
-    args.every((t, i) => t === SIGNATURE[i]) &&
-    fragment.shell.returnType.type === 'vec4f'
-  if (!ok) {
-    log.error(
-      `fx:${name}: tgpu.fn must be (vec2f, texture2d, sampler) -> vec4f, ` +
-        `got (${args.join(', ')}) -> ${fragment.shell.returnType.type}`
-    )
-    return null
+  const ret = fragment.shell.returnType.type
+  const short = args.length === 1 && args[0] === 'vec2f'
+  const long = args.length === 3 && args.every((t, i) => t === SIGNATURE[i])
+  if (!(short || long) || ret !== 'vec4f') {
+    return {
+      error:
+        'tgpu.fn must be (vec2f) -> vec4f or (vec2f, texture2d, sampler) ' +
+        `-> vec4f, got (${args.join(', ')}) -> ${ret}`
+    }
   }
   try {
-    return tgpu.resolve({
-      template:
-        'fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) ' +
-        '-> vec4f { return fx_user(uv, src, smp); }',
-      externals: { fx_user: fragment },
-      // Suffixed names: an author fn called `effect` or `sample` can't
-      // clash with the module's own declarations.
-      names: 'random'
-    })
+    const call = short ? 'fx_user(uv)' : 'fx_user(uv, src, smp)'
+    return {
+      wgsl: tgpu.resolve({
+        template:
+          'fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) ' +
+          `-> vec4f { return ${call}; }`,
+        externals: { fx_user: fragment },
+        // Suffixed names: an author fn called `effect` or `sample` can't
+        // clash with the module's own declarations.
+        names: 'random'
+      })
+    }
   } catch (e) {
-    log.error(`fx:${name}: tgpu.resolve failed:`, (e as Error).message)
+    return { error: `tgpu.resolve failed: ${(e as Error).message}` }
+  }
+}
+
+/**
+ * WGSL defining `fn effect(uv, src, smp)` for `fragment` (see
+ * resolveEffect). Null, with the error logged under `name`, when it
+ * doesn't fit or fails to resolve.
+ */
+export function effectSource(fragment: Fragment, name: string): string | null {
+  const r = resolveEffect(fragment)
+  if ('error' in r) {
+    log.error(`fx:${name}: ${r.error}`)
     return null
   }
+  return r.wgsl
 }
 
 /** The complete module source for one stage, with the Frame items it
@@ -331,4 +363,14 @@ export function readsTime(...code: (unknown | undefined)[]): boolean {
   return code.some(
     (c) => typeof c === 'string' && /\bfx\s*\.\s*(time|elapsed)\b/.test(c)
   )
+}
+
+/** Whether pass `fragments` read the clock: WGSL as written, a tgpu.fn
+ * as resolved (`gpu.time` counts). One that fails to resolve doesn't
+ * count (its error is logged when the stage builds). */
+export function fragmentsReadTime(fragments: readonly Fragment[]): boolean {
+  return fragments.some((f) => {
+    const r = resolveEffect(f)
+    return 'wgsl' in r && readsTime(r.wgsl)
+  })
 }

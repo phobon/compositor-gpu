@@ -202,7 +202,8 @@ async function boot(): Promise<void> {
     region: $('orbit')
   })
   // Dissolve on the transform row: half way, with a rim.
-  const dsv = dissolve(fx, $('tf-row'), {
+  const dsv = dissolve(fx, {
+    target: $('tf-row'),
     enabled: false,
     progress: 0.5,
     edge: 0.06,
@@ -344,7 +345,8 @@ async function boot(): Promise<void> {
     }
   })
   // Materials (M3).
-  const mripple = imageRipple(fx, $('mat-img'), {
+  const mripple = imageRipple(fx, {
+    target: $('mat-img'),
     enabled: false,
     amplitude: 10,
     duration: 1.5
@@ -603,7 +605,7 @@ async function boot(): Promise<void> {
     image: $('mat-img'),
     enabled: false,
     fragment: /* wgsl */ `
-      fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) -> vec4f {
+      fn effect(uv : vec2f) -> vec4f {
         let r = vec4f(0.72, 0.06, 0.22, 0.3);
         let q = (uv - r.xy) / r.zw;
         let c = sample(uv);
@@ -634,7 +636,8 @@ async function boot(): Promise<void> {
   const lns = lens(fx, { enabled: false, radius: 200, strength: 0.45 })
   // Element intro (P4): the displace section's heading and image.
   const dspSec = document.querySelector('section[data-vr="fx-displace"]')
-  const rvl = reveal(fx, dspSec?.querySelector('h2') as Element, {
+  const rvl = reveal(fx, {
+    target: dspSec?.querySelector('h2') as Element,
     enabled: false,
     progress: 0.4,
     seed: 3
@@ -657,7 +660,7 @@ async function boot(): Promise<void> {
       // Click in the section: a wave from there.
       dspSec.addEventListener('click', (e) => {
         const ev = e as MouseEvent
-        shock.play([ev.pageX, ev.pageY])
+        shock.play({ at: ev })
       })
     }
   }

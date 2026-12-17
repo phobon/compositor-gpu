@@ -1,16 +1,21 @@
 import tgpu from 'typegpu'
 import * as d from 'typegpu/data'
+import type { Follow, FollowFrame, FollowOptions } from './follow'
 import { gpu, type Hook } from './gpu'
 import type { Layer, LayerOptions } from './layer'
 import type { ParamSchema } from './params'
+import type { Target } from './target'
 
-// Quads: a Layer whose instances are described by a TypeGPU struct
-// (docs/EFFECTS.md "Quads"). The struct gives the stride and where each
-// field sits in `layer.data`; `set()` writes plain numbers there, and
-// `gpu.layer.item(schema)` loads one instance as that struct in a tgpu.fn
-// hook. With a `corners` field (and optionally `color`, `extra`) the
-// default hooks draw each quad as the shape between its four corners in
-// one colour, so a solid quad needs no shader.
+// Layers described by a struct (`fx.layer({ item })`, src/fx/README.md
+// "Layers"). A TypeGPU struct gives the stride and where each field sits
+// in `layer.data`; `set()` writes plain numbers there, and
+// `quadLoader(item)` loads one instance as that struct in a tgpu.fn hook.
+// With a `corners` field (and optionally `color`, `extra`) the default
+// hooks draw each quad as the shape between its four corners in one
+// colour, so a solid quad needs no shader. With `follow: el`, `build`
+// runs whenever the element moves (fx.follow) to rewrite the instances.
+// `fx.quads` is the older spelling: the same thing with the struct as
+// `schema` and the layer under `.layer`.
 
 /** The default per-quad struct: four corners in the layer's space, CSS
  * px (top-left, top-right, bottom-left, bottom-right; the vertex hook
@@ -68,6 +73,48 @@ export interface Quads<
   /** Zero quad `i` (all of them without `i`): it draws nothing. */
   clear(i?: number): void
   destroy(): void
+}
+
+/** What `fx.layer` takes besides LayerOptions when instances are a
+ * struct, or geometry follows an element. */
+export interface ItemLayerOptions<
+  Q extends QuadSchema = typeof QuadItem,
+  P extends ParamSchema = ParamSchema
+> extends Omit<LayerOptions<P>, 'stride' | 'data' | 'vertex' | 'fragment'> {
+  /** The per-instance struct (default QuadItem): f32 and vec2f-vec4f
+   * fields, and fixed-size arrays of them. Sets the stride. */
+  item?: Q
+  /** As LayerOptions.vertex. Default (with a `corners` field): the shape
+   * between the four corners, `uv` the corner, `color` and `extra` from
+   * fields of those names. */
+  vertex?: Hook
+  /** As LayerOptions.fragment. Default: `color`, premultiplied. */
+  fragment?: Hook
+  /** Rebuild the instances from this element's frame whenever it moves
+   * (fx.follow), with `build`. */
+  follow?: Element | Target
+  /** With `follow`: keep its 3D chain (FollowOptions.depth). Default
+   * true. */
+  depth?: boolean
+  /** With `follow`: write the instances for this frame (`layer.set`,
+   * `layer.clear`). Runs on the next frame, whenever the element moves,
+   * and after `refresh()`. */
+  build?(frame: FollowFrame, layer: ItemLayer<Q, P>): void
+}
+
+/** A Layer whose instances are a struct (ItemLayerOptions). */
+export interface ItemLayer<
+  Q extends QuadSchema = typeof QuadItem,
+  P extends ParamSchema = ParamSchema
+> extends Layer<P> {
+  /** The per-instance struct. */
+  readonly item: Q
+  /** Write fields of instance `i` and mark it for upload. */
+  set(i: number, value: QuadValue<Q>): void
+  /** Zero instance `i` (all of them without `i`): it draws nothing. */
+  clear(i?: number): void
+  /** Run `build` again on the next frame (inputs of your own changed). */
+  refresh(): void
 }
 
 interface Slot {
@@ -253,59 +300,117 @@ function writeLeaf(
   }
 }
 
-/** A Quads over `layer`, made by `makeLayer` from `o` (effects.ts). */
-export function createQuads<S extends QuadSchema, P extends ParamSchema>(
-  o: QuadsOptions<S, P>,
-  makeLayer: (opts: LayerOptions<P>) => Layer<P>
-): Quads<S, P> {
-  const schema = (o.schema ?? QuadItem) as S
-  const { stride, slots } = quadLayout(schema)
+/** What makes an item layer (effects.ts). */
+export interface ItemLayerDeps {
+  makeLayer<P extends ParamSchema>(opts: LayerOptions<P>): Layer<P>
+  follow(
+    el: Element | Target,
+    cb: (f: FollowFrame) => void,
+    opts: FollowOptions
+  ): Follow
+}
+
+/** A Layer over struct instances (and a follow, with `follow`). */
+export function createItemLayer<Q extends QuadSchema, P extends ParamSchema>(
+  o: ItemLayerOptions<Q, P>,
+  deps: ItemLayerDeps
+): ItemLayer<Q, P> {
+  const item = (o.item ?? QuadItem) as Q
+  const { stride, slots } = quadLayout(item)
   const defaults = defaultQuadHooks(slots)
   const vertex = o.vertex ?? defaults.vertex
   if (!vertex) {
     throw new Error(
-      `quads ${o.name}: no vertex hook, and the schema has no ` +
+      `layer ${o.name}: no vertex hook, and the item has no ` +
         '`corners: array<vec2f, 4>` for the default one'
     )
   }
-  const { schema: _s, vertex: _v, fragment: _f, ...rest } = o
-  const layer = makeLayer({
+  const {
+    item: _i,
+    vertex: _v,
+    fragment: _f,
+    follow: target,
+    depth,
+    build,
+    ...rest
+  } = o
+  const layer = deps.makeLayer({
     ...rest,
     stride,
     vertex,
     fragment: o.fragment ?? defaults.fragment
   })
+  const destroyLayer = layer.destroy.bind(layer)
+  let follow: Follow | null = null
+  // The layer's own handle, extended (its getters stay live).
+  const out = Object.defineProperties(layer, {
+    item: { value: item, enumerable: true },
+    set: {
+      value(i: number, value: QuadValue<Q>) {
+        if (i < 0 || i >= layer.count) {
+          return
+        }
+        writeQuad(
+          layer.data,
+          i * stride,
+          slots,
+          value as Record<string, unknown>
+        )
+        layer.markDirty(i, 1)
+      }
+    },
+    clear: {
+      value(i?: number) {
+        if (i === undefined) {
+          layer.data.fill(0)
+          layer.markDirty()
+          return
+        }
+        if (i < 0 || i >= layer.count) {
+          return
+        }
+        layer.data.fill(0, i * stride, (i + 1) * stride)
+        layer.markDirty(i, 1)
+      }
+    },
+    refresh: {
+      value() {
+        follow?.refresh()
+      }
+    },
+    destroy: {
+      value() {
+        follow?.destroy()
+        follow = null
+        destroyLayer()
+      }
+    }
+  }) as ItemLayer<Q, P>
+  if (target && build) {
+    follow = deps.follow(target, (f) => build(f, out), { depth })
+  }
+  return out
+}
+
+/** `fx.quads`: an item layer under `.layer`, the struct as `schema`. */
+export function createQuads<S extends QuadSchema, P extends ParamSchema>(
+  o: QuadsOptions<S, P>,
+  deps: ItemLayerDeps
+): Quads<S, P> {
+  const { schema, ...rest } = o
+  const layer = createItemLayer<S, P>({ ...rest, item: schema }, deps)
   return {
     layer,
-    schema,
-    stride,
+    schema: layer.item,
+    stride: layer.stride,
     get count() {
       return layer.count
     },
     set count(n: number) {
       layer.count = n
     },
-    set(i, value) {
-      if (i < 0 || i >= layer.count) {
-        return
-      }
-      writeQuad(layer.data, i * stride, slots, value as Record<string, unknown>)
-      layer.markDirty(i, 1)
-    },
-    clear(i) {
-      if (i === undefined) {
-        layer.data.fill(0)
-        layer.markDirty()
-        return
-      }
-      if (i < 0 || i >= layer.count) {
-        return
-      }
-      layer.data.fill(0, i * stride, (i + 1) * stride)
-      layer.markDirty(i, 1)
-    },
-    destroy() {
-      layer.destroy()
-    }
+    set: (i, value) => layer.set(i, value),
+    clear: (i) => layer.clear(i),
+    destroy: () => layer.destroy()
   }
 }

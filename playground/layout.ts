@@ -90,8 +90,8 @@ const fx = createEffects(compositor)
 const wave = shockwave(fx, { bulge: 0.08, zoom: 0.03 })
 const m = layoutMorph(fx)
 const waveBox = document.getElementById('wave') as HTMLInputElement
-const ease = (t: number): number =>
-  t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2
+// Ease in-out cubic.
+const ease: [number, number, number, number] = [0.65, 0, 0.35, 1]
 
 const results: { captureMs: number; settleMs: number }[] = []
 let busy = false
@@ -109,7 +109,7 @@ const next = async (): Promise<void> => {
   if (waveBox.checked) {
     wave.play()
   }
-  await m.play(Number(q.get('ms') ?? 800), ease)
+  await m.play({ duration: Number(q.get('ms') ?? 800) / 1000, ease })
   busy = false
 }
 
@@ -155,7 +155,7 @@ window.__layout = {
     if (withWave) {
       wave.play()
     }
-    await m.play(playMs, ease)
+    await m.play({ duration: playMs / 1000, ease })
     return { captureMs, start, end: performance.now() }
   }
 }

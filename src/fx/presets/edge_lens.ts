@@ -1,41 +1,54 @@
+import { applyOptions, presetDef } from '../define'
 import type { Effects, Pass } from '../effects'
 
-// A lens along the top and bottom edges of the viewport: a band at each
-// edge (`topBand` / `bottomBand` × the viewport height) magnifies toward
-// that edge's centre by up to `top` / `bottom`, so the page swells as it
-// scrolls in and out. It fades in from the band's inner edge, so the
-// middle of the page is untouched. Viewport-fixed: with the default
-// page-anchored canvas the bands lag a frame behind momentum scrolling,
-// so pair it with `canvasPin: 'viewport'`.
+// Edge lens: the page swells as it scrolls in at the top and out at the
+// bottom of the viewport.
+//
+// A band along the top edge (`topBand` × the viewport's height) and one
+// along the bottom (`bottomBand` ×) magnify toward that edge's middle by
+// up to `top` / `bottom`. The magnification fades in from the band's inner
+// edge (smoothly), so the middle of the page is untouched.
+//
+// It's fixed to the viewport: with the default page-anchored canvas the
+// bands lag a frame behind momentum scrolling, so pair it with
+// `canvasPin: 'viewport'`.
 
 const FRAGMENT = /* wgsl */ `
-fn edge_lens(p : vec2f, edge_y : f32, e : f32, s : f32, vp : vec2f) -> vec2f {
-  let t = smoothstep(0.0, 1.0, clamp(e, 0.0, 1.0));
-  let c = vec2f(vp.x * 0.5, edge_y);
-  return c + (p - c) * (1.0 - s * t);
+// Magnify toward (the viewport's middle, edgeY) by up to strength, as
+// depth (0 at the band's inner edge, 1 at the viewport's edge) grows.
+fn edge_lens(p : vec2f, edgeY : f32, depth : f32, strength : f32, viewport : vec2f) -> vec2f {
+  let amount = smoothstep(0.0, 1.0, clamp(depth, 0.0, 1.0));
+  let centre = vec2f(viewport.x * 0.5, edgeY);
+  return centre + (p - centre) * (1.0 - strength * amount);
 }
 
-fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) -> vec4f {
-  let vp = fx.viewport / fx.dpr;
-  let p = uv_to_viewport(uv);
-  let hb = max(params.bottomBand * vp.y, 1.0);
-  let ht = max(params.topBand * vp.y, 1.0);
-  var q = p;
-  if (p.y > vp.y - hb) {
-    q = edge_lens(p, vp.y, (p.y - (vp.y - hb)) / hb, params.bottom, vp);
-  } else if (p.y < ht) {
-    q = edge_lens(p, 0.0, (ht - p.y) / ht, params.top, vp);
+fn effect(uv : vec2f) -> vec4f {
+  let viewport = fx.viewport;
+  let here = uv_to_viewport(uv);
+  let bottomBand = max(params.bottomBand * viewport.y, 1.0);
+  let topBand = max(params.topBand * viewport.y, 1.0);
+  var source = here;
+  if (here.y > viewport.y - bottomBand) {
+    let depth = (here.y - (viewport.y - bottomBand)) / bottomBand;
+    source = edge_lens(here, viewport.y, depth, params.bottom, viewport);
+  } else if (here.y < topBand) {
+    let depth = (topBand - here.y) / topBand;
+    source = edge_lens(here, 0.0, depth, params.top, viewport);
   } else {
     return sample(uv);
   }
-  return sample(viewport_to_uv(clamp(q, vec2f(0.0), vp)));
+  return sample(viewport_to_uv(clamp(source, vec2f(0.0), viewport)));
 }
 `
 
 export const schema = {
+  /** Magnification at the top edge (0 none). */
   top: { type: 'f32', default: 0.15, min: 0, max: 0.9 },
+  /** The top band's height, × the viewport's. */
   topBand: { type: 'f32', default: 0.2, min: 0.05, max: 0.5 },
+  /** Magnification at the bottom edge. */
   bottom: { type: 'f32', default: 0.15, min: 0, max: 0.9 },
+  /** The bottom band's height, × the viewport's. */
   bottomBand: { type: 'f32', default: 0.2, min: 0.05, max: 0.5 }
 } as const
 
@@ -66,12 +79,11 @@ export function edgeLens(
     fragment: FRAGMENT,
     enabled: opts.enabled
   })
-  const p = pass.params
-  for (const k of ['top', 'topBand', 'bottom', 'bottomBand'] as const) {
-    const v = opts[k]
-    if (v !== undefined) {
-      p[k] = v
-    }
-  }
+  applyOptions(pass.params, opts, ['top', 'topBand', 'bottom', 'bottomBand'])
   return pass
 }
+
+export const edgeLensDef = presetDef(
+  { id: 'edgeLens', label: 'Edge lens', scopes: ['page'], schema },
+  edgeLens
+)

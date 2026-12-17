@@ -1,22 +1,33 @@
+import { applyOptions, presetDef } from '../define'
 import type { Effects } from '../effects'
 import type { Material } from '../material'
 import type { Target } from '../target'
 
-// Letters rise and fade in one after another as `progress` goes 0 -> 1:
-// glyph k of n arrives over its own window of progress, offset by
-// k / n × spread (`mat_index` numbers the target's glyphs in DOM order).
-// The page drives `params.progress` (GSAP, Motion) and destroys the
-// material at 1, where it draws as the plain text. `hold` keeps the
-// glyphs hidden until the pipeline compiles, so they never flash in at
-// rest first.
+// Text stagger: an element's letters rise and fade in one after another
+// as `progress` goes 0 → 1.
+//
+// A glyph Material. `mat_index` numbers the element's glyphs 0 .. n − 1 in
+// DOM order. Glyph k gets its own window of progress, starting later the
+// further along it is:
+//
+//   local = clamp(progress × (1 + spread) − k / (n − 1) × spread, 0, 1)
+//   arrived = 1 − (1 − local)³        (fast, then settling)
+//
+// (progress is stretched by 1 + spread so the last glyph finishes at 1.)
+// The vertex hook moves the glyph down by (1 − arrived) × `rise` px, the
+// fragment hook fades it by `arrived`.
+//
+// The page drives `params.progress` (GSAP, Motion, a config trigger) and
+// destroys the material at 1, where it draws as the plain text. `hold`
+// keeps the glyphs hidden until the pipeline compiles, so they never flash
+// in at rest first.
 
 const ARRIVE = /* wgsl */ `
 fn arrive(record : u32) -> f32 {
-  let n = max(fx.glyphs - 1.0, 1.0);
-  let k = f32(mat_index(record)) / n;
-  let t = clamp(params.progress * (1.0 + params.spread) - k * params.spread,
-    0.0, 1.0);
-  return 1.0 - pow(1.0 - t, 3.0);
+  let last = max(fx.glyphs - 1.0, 1.0);
+  let along = f32(mat_index(record)) / last;       // 0 first glyph, 1 last
+  let local = clamp(params.progress * (1.0 + params.spread) - along * params.spread, 0.0, 1.0);
+  return 1.0 - pow(1.0 - local, 3.0);
 }
 `
 
@@ -33,8 +44,11 @@ fn fragment(m : MatIn) -> vec4f {
 `
 
 export const schema = {
+  /** 0 hidden, 1 the plain text. */
   progress: { type: 'f32', default: 0, min: 0, max: 1 },
+  /** How far the letters' start times are spread (0: all at once). */
   spread: { type: 'f32', default: 2, min: 0, max: 8 },
+  /** How far below its place each letter starts, CSS px. */
   rise: { type: 'f32', default: 14, min: 0, max: 80 }
 } as const
 
@@ -67,12 +81,11 @@ export function textStagger(
     fragment: FRAGMENT,
     enabled: opts.enabled
   })
-  const p = mat.params
-  for (const k of ['progress', 'spread', 'rise'] as const) {
-    const v = opts[k]
-    if (v !== undefined) {
-      p[k] = v
-    }
-  }
+  applyOptions(mat.params, opts, ['progress', 'spread', 'rise'])
   return mat
 }
+
+export const textStaggerDef = presetDef(
+  { id: 'textStagger', label: 'Text stagger', scopes: ['element'], schema },
+  textStagger
+)

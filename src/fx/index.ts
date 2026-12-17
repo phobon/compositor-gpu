@@ -24,6 +24,14 @@ export {
   type TriggerOn
 } from './config'
 export {
+  defineEffect,
+  type Effect,
+  type EffectParts,
+  type EffectSpec,
+  presetDef,
+  type Targeted
+} from './define'
+export {
   createEffects,
   type Effects,
   type FxOverride,
@@ -142,8 +150,10 @@ export {
   progressiveBlur
 } from './presets/progressive_blur'
 export {
+  type RadialReveal,
   type RadialRevealOptions,
   type RadialRevealSchema,
+  type RevealOrigin,
   radialReveal
 } from './presets/radial_reveal'
 export {
@@ -165,7 +175,8 @@ export {
   type Shockwave,
   type ShockwaveOptions,
   type ShockwaveSchema,
-  shockwave
+  shockwave,
+  type WaveOrigin
 } from './presets/shockwave'
 export {
   type SpotlightOptions,
@@ -179,9 +190,11 @@ export {
 } from './presets/text_stagger'
 export {
   type TouchTrail,
+  type TouchTrailOptions,
   type TouchTrailParams,
   type TouchTrailSchema,
-  touchTrail
+  touchTrail,
+  touchTrailSchema
 } from './presets/touch_trail'
 export {
   type VignetteOptions,
@@ -189,6 +202,8 @@ export {
   vignette
 } from './presets/vignette'
 export {
+  type ItemLayer,
+  type ItemLayerOptions,
   QuadItem,
   type QuadSchema,
   type Quads,

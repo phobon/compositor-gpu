@@ -1,30 +1,42 @@
+import { applyOptions, presetDef } from '../define'
 import type { Effects, Pass } from '../effects'
 
-// Vignette and flash, over the visible viewport. The vignette mixes
-// toward `color` by up to `amount`, from `inner` to `outer` (distance from
-// `center` in uv, scaled so the corners of a centred vignette are 1).
-// `flash` then mixes the whole result toward `flashColor` (a white-out,
-// or a fade to black), so transitions can tween it.
+// Vignette and flash, over the visible viewport.
+//
+// 1. Vignette: the page is mixed toward `color` by up to `amount`, more
+//    toward the edges. The mix starts at `inner` and is full at `outer`,
+//    measured as the distance from `center` (uv), scaled so the corners of
+//    a centred vignette are at 1.
+// 2. Flash: the result is then mixed toward `flashColor` by `flash`
+//    everywhere (a white-out, or a fade to black), so transitions can
+//    tween it.
 
 const FRAGMENT = /* wgsl */ `
-fn vig_over(c : vec4f, col : vec4f, k : f32) -> vec4f {
-  let a = col.a * k;
-  return c * (1.0 - a) + vec4f(col.rgb * a, a);
+// Paint colour (straight alpha) over premultiplied base at strength k.
+fn vig_over(base : vec4f, colour : vec4f, k : f32) -> vec4f {
+  let alpha = colour.a * k;
+  return base * (1.0 - alpha) + vec4f(colour.rgb * alpha, alpha);
 }
 
-fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) -> vec4f {
-  let d = length((uv - params.center) * 2.0) * 0.70710678;
-  let k = smoothstep(params.inner, max(params.outer, params.inner + 1e-3), d);
-  let c = vig_over(sample(uv), params.color, k * params.amount);
-  return vig_over(c, params.flashColor, params.flash);
+fn effect(uv : vec2f) -> vec4f {
+  // 0 at the centre, 1 at a centred vignette's corners.
+  let distance = length((uv - params.center) * 2.0) * 0.70710678;
+  let darken = smoothstep(params.inner, max(params.outer, params.inner + 1e-3), distance);
+  let vignetted = vig_over(sample(uv), params.color, darken * params.amount);
+  return vig_over(vignetted, params.flashColor, params.flash);
 }
 `
 
 export const schema = {
+  /** The vignette's strength at `outer`, 0..1. */
   amount: { type: 'f32', default: 0.5, min: 0, max: 1 },
+  /** Where it starts, as a distance from the centre (1: the corners). */
   inner: { type: 'f32', default: 0.45, min: 0, max: 2 },
+  /** Where it reaches `amount`. */
   outer: { type: 'f32', default: 1.1, min: 0, max: 2 },
+  /** The whole viewport's mix toward `flashColor`, 0..1. */
   flash: { type: 'f32', default: 0, min: 0, max: 1 },
+  /** The vignette's centre, uv. */
   center: { type: 'vec2', default: [0.5, 0.5] },
   color: { type: 'color', default: '#000000' },
   flashColor: { type: 'color', default: '#ffffff' }
@@ -59,21 +71,19 @@ export function vignette(
     radius: 0,
     enabled: opts.enabled
   })
-  const p = pass.params
-  for (const k of ['amount', 'inner', 'outer', 'flash'] as const) {
-    const v = opts[k]
-    if (v !== undefined) {
-      p[k] = v
-    }
-  }
-  if (opts.center) {
-    p.center = opts.center
-  }
-  if (opts.color !== undefined) {
-    ;(p as { color: unknown }).color = opts.color
-  }
-  if (opts.flashColor !== undefined) {
-    ;(p as { flashColor: unknown }).flashColor = opts.flashColor
-  }
+  applyOptions(pass.params, opts, [
+    'amount',
+    'inner',
+    'outer',
+    'flash',
+    'center',
+    'color',
+    'flashColor'
+  ])
   return pass
 }
+
+export const vignetteDef = presetDef(
+  { id: 'vignette', label: 'Vignette', scopes: ['page'], schema },
+  vignette
+)

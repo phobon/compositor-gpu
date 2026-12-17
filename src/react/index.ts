@@ -324,12 +324,12 @@ export function useTouchTrail(
   } = {}
 ): void {
   const options = useRef(opts)
-  useFxEffect(({ lib, trail }) => {
+  useFxEffect(({ fx, lib, trail }) => {
     if (!trail) {
       return
     }
     const { bind, ...rest } = options.current
-    const touch = lib.touchTrail(trail, rest)
+    const touch = lib.touchTrail(fx, { ...rest, trail })
     const unbind = bind?.(touch.params, touch.schema)
     return () => {
       unbind?.()

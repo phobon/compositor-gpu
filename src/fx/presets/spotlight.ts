@@ -1,31 +1,46 @@
 import type { MaterialKind } from '../../gpu/material'
+import { applyOptions, presetDef } from '../define'
 import type { Effects } from '../effects'
 import type { Material } from '../material'
 import type { Target } from '../target'
 
-// Light around the eased pointer, inside each record it falls on: added
-// over the record's own colour (premultiplied over), times its edge
-// coverage so it never leaves the shape, brighter in a rim just inside
-// the edge. A Material, so it is clipped to each box's rounded shape and
-// drawn under whatever paints over the box.
+// Spotlight: light around the pointer, inside the shapes it falls on.
+//
+// A Material (fragment only) over an element's records (boxes by
+// default). For each pixel:
+//
+// - the light falls off from the eased pointer follower to 0 at `radius`
+//   CSS px (squared, so it's soft), at `intensity`;
+// - within `rimWidth` px inside the record's edge it is brighter, by
+//   `rim` × (so the edges catch the light);
+// - it's times the record's edge coverage, so it never spills outside the
+//   shape, and painted over the record's own colour.
+//
+// Being a material, it's clipped to each box's rounded shape and drawn
+// under whatever paints over the box. Its `reach` tells the renderer
+// where it can change anything (a circle around the follower), so cards
+// it doesn't reach keep their cached textures.
 
 const FRAGMENT = /* wgsl */ `
 fn fragment(m : MatIn) -> vec4f {
-  let p = m.page - fx.scroll;
-  let d = distance(p, pointer.follow);
-  let fall = 1.0 - smoothstep(0.0, params.radius, d);
-  let rim = (1.0 - smoothstep(0.0, params.rimWidth, -m.dist)) *
-    params.rim;
-  let a = clamp(fall * fall * params.intensity * (1.0 + rim), 0.0, 1.0) *
-    m.coverage * pointer.seen;
-  return vec4f(params.color.rgb * a, a) + m.color * (1.0 - a);
+  let here = m.page - fx.scroll;                  // viewport px
+  let falloff = 1.0 - smoothstep(0.0, params.radius, distance(here, pointer.follow));
+  // m.dist < 0 inside the shape: 1 at the edge, 0 rimWidth px in.
+  let rim = (1.0 - smoothstep(0.0, params.rimWidth, -m.dist)) * params.rim;
+  let alpha = clamp(falloff * falloff * params.intensity * (1.0 + rim), 0.0, 1.0)
+    * m.coverage * pointer.seen;
+  return vec4f(params.color.rgb * alpha, alpha) + m.color * (1.0 - alpha);
 }
 `
 
 export const schema = {
+  /** How far the light reaches from the pointer, CSS px. */
   radius: { type: 'f32', default: 280, min: 40, max: 800 },
+  /** Its opacity at the pointer. */
   intensity: { type: 'f32', default: 0.35, min: 0, max: 1 },
+  /** Extra light in the rim, × intensity. */
   rim: { type: 'f32', default: 1.5, min: 0, max: 6 },
+  /** The rim's width inside the edge, CSS px. */
   rimWidth: { type: 'f32', default: 2, min: 0.5, max: 16 },
   color: { type: 'color', default: '#ffffff' }
 } as const
@@ -70,15 +85,17 @@ export function spotlight(
         : 'none'
     }
   })
-  const p = mat.params
-  for (const k of ['radius', 'intensity', 'rim', 'rimWidth'] as const) {
-    const v = opts[k]
-    if (v !== undefined) {
-      p[k] = v
-    }
-  }
-  if (opts.color !== undefined) {
-    ;(p as { color: unknown }).color = opts.color
-  }
+  applyOptions(mat.params, opts, [
+    'radius',
+    'intensity',
+    'rim',
+    'rimWidth',
+    'color'
+  ])
   return mat
 }
+
+export const spotlightDef = presetDef(
+  { id: 'spotlight', label: 'Spotlight', scopes: ['element'], schema },
+  spotlight
+)

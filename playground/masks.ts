@@ -64,11 +64,12 @@ if (vr) {
 } else {
   const look = { color: '#ffcf5c', glowColor: '#ff8a3d' }
   fields = [
-    glow(fx, $('live'), { spread: 15, ...look }).sdf,
-    glow(fx, $('baked'), { mask: 'star', ...look }).sdf
+    glow(fx, { target: $('live'), spread: 15, ...look }).sdf,
+    glow(fx, { target: $('baked'), mask: 'star', ...look }).sdf
   ]
 }
-glow(fx, $('box'), {
+glow(fx, {
+  target: $('box'),
   mask: 'badge',
   color: '#9cf2c8',
   glowColor: '#3fd69a',

@@ -1089,7 +1089,6 @@ setFont()
 document.fonts.addEventListener('loadingdone', setFont)
 document.fonts.ready.then(setFont)
 
-
 // --- Post pass -----------------------------------------------------------
 
 // The reference's look sits on the whole frame, not on the pieces: a
@@ -1100,12 +1099,12 @@ document.fonts.ready.then(setFont)
 // from the morph, on its own clock: it starts with each morph and can
 // outlive it (`life`).
 const POST = /* wgsl */ `
-fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) -> vec4f {
+fn effect(uv : vec2f) -> vec4f {
   let s = params.amount;
   if (s <= 0.0) {
     return sample(uv);
   }
-  let css = fx.viewport / fx.dpr;
+  let css = fx.viewport;
   let c = params.center * css;
   let d = uv * css - c;
   let r = length(d);

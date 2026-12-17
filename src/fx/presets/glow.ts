@@ -1,52 +1,66 @@
+import { applyOptions, presetDef } from '../define'
 import type { Effects } from '../effects'
 import type { Layer } from '../layer'
+import type { ParamValues } from '../params'
 import type { Sdf } from '../sdf'
 import type { Target } from '../target'
 
-// An outline and outer glow around anything an element draws (text,
-// boxes, images, vector svgs), from its distance field (M5e; fx.sdf): a
-// stroke `width` px wide, `offset` px out from the shape, and a glow that
-// fades over `glow` px past it. One quad over the field, drawn right
-// before the element (under it), so the element shows unchanged on top.
+// Glow: an outline and an outer glow around whatever an element draws
+// (text, boxes, images, vector svgs).
+//
+// It reads the element's distance field (fx.sdf): for any point, how far
+// it is from the nearest edge of what the element draws (negative
+// inside). One quad covering the field draws, at distance d from the
+// shape:
+//
+// - a stroke `width` px wide, `offset` px out from the shape (anti-aliased
+//   over a device pixel);
+// - a glow from the offset outward, fading as exp(−(d − offset) / glow),
+//   at `strength`, cut off before the field's reach ends.
+//
+// The quad is drawn right before the element (under it), so the element
+// shows unchanged on top; the glow starts a few px inside the shape so it
+// meets the edge with no gap.
 
 const VERTEX = /* wgsl */ `
 fn vertex(i : u32, corner : vec2f) -> Quad {
   var q : Quad;
-  let r = fx_sdf_info.rect;
-  q.pos = r.xy + corner * r.zw;
-  q.uv = q.pos;
+  let field = fx_sdf_info.rect;                     // x, y, w, h (page)
+  q.pos = field.xy + corner * field.zw;
+  q.uv = q.pos;                                     // page px, for sdf()
   return q;
 }
 `
 
 const FRAGMENT = /* wgsl */ `
 fn fragment(q : Quad, i : u32) -> vec4f {
-  let d = sdf(q.uv);
-  // A device pixel in CSS px, for the stroke's edges.
-  let apx = 1.0 / max(fx.dpr, 1e-3);
+  let d = sdf(q.uv);                                // px from the shape
   if (!sdf_ready()) {
     return vec4f(0.0);
   }
-  let h = 0.5 * params.width;
-  let mid = params.offset + h;
-  let line = clamp((h - abs(d - mid)) / apx + 0.5, 0.0, 1.0) *
-    select(0.0, 1.0, params.width > 0.0);
-  let past = max(d - params.offset, 0.0);
-  // Under the element (drawn before it) the glow runs a few px into the
-  // shape, so it meets the edge with no gap; it fades out before the
-  // field's reach ends.
-  let spread = fx_sdf_info.info.y;
-  let g = params.strength * exp(-past / max(params.glow, 1e-3)) *
-    clamp((d + 3.0) / 3.0, 0.0, 1.0) *
-    (1.0 - smoothstep(0.7 * spread, spread, d)) *
-    select(0.0, 1.0, params.glow > 0.0);
-  let gc = params.glowColor;
-  let lc = params.color;
-  let ga = gc.a * g;
-  let la = lc.a * line;
-  var c = vec4f(gc.rgb * ga, ga);
-  c = vec4f(lc.rgb * la, la) + c * (1.0 - la);
-  return c;
+  let devicePx = 1.0 / max(fx.dpr, 1e-3);           // in CSS px
+
+  // The stroke: within width / 2 of its middle line, offset + width / 2
+  // out.
+  let halfWidth = 0.5 * params.width;
+  let middle = params.offset + halfWidth;
+  let stroke = clamp((halfWidth - abs(d - middle)) / devicePx + 0.5, 0.0, 1.0)
+    * select(0.0, 1.0, params.width > 0.0);
+
+  // The glow: from the offset outward, starting 3 px inside the shape and
+  // fading out before the field's reach (spread) ends.
+  let beyond = max(d - params.offset, 0.0);
+  let reach = fx_sdf_info.info.y;
+  let glow = params.strength * exp(-beyond / max(params.glow, 1e-3))
+    * clamp((d + 3.0) / 3.0, 0.0, 1.0)
+    * (1.0 - smoothstep(0.7 * reach, reach, d))
+    * select(0.0, 1.0, params.glow > 0.0);
+
+  // The stroke over the glow, premultiplied.
+  let glowAlpha = params.glowColor.a * glow;
+  let strokeAlpha = params.color.a * stroke;
+  let glowColour = vec4f(params.glowColor.rgb * glowAlpha, glowAlpha);
+  return vec4f(params.color.rgb * strokeAlpha, strokeAlpha) + glowColour * (1.0 - strokeAlpha);
 }
 `
 
@@ -65,6 +79,8 @@ export const schema = {
 export type GlowSchema = typeof schema
 
 export interface GlowOptions {
+  /** The element to glow around. */
+  target: Target | Element
   color?: string
   width?: number
   offset?: number
@@ -83,53 +99,46 @@ export interface GlowOptions {
 }
 
 export interface Glow {
+  readonly params: ParamValues<GlowSchema>
+  readonly schema: GlowSchema
   readonly layer: Layer<GlowSchema>
   readonly sdf: Sdf
   enabled: boolean
   destroy(): void
 }
 
-export function glow(
-  fx: Effects,
-  el: Target | Element,
-  opts: GlowOptions = {}
-): Glow {
+export function glow(fx: Effects, opts: GlowOptions): Glow {
   const width = opts.width ?? 2
   const offset = opts.offset ?? 3
-  const g = opts.glow ?? 10
+  const glowLength = opts.glow ?? 10
   const sdf = fx.sdf(
-    el,
+    opts.target,
     opts.mask !== undefined
       ? { mask: opts.mask }
       : {
-          spread: opts.spread ?? Math.max(16, Math.ceil(offset + width + 3 * g))
+          spread:
+            opts.spread ??
+            Math.max(16, Math.ceil(offset + width + 3 * glowLength))
         }
   )
   const layer = fx.layer({
     name: opts.name ?? 'glow',
     count: 1,
     stride: 1,
-    place: { before: el },
+    place: { before: opts.target },
     sdf,
     params: schema,
     vertex: VERTEX,
     fragment: FRAGMENT,
     enabled: opts.enabled ?? true
   })
-  const p = layer.params
-  p.width = width
-  p.offset = offset
-  p.glow = g
-  for (const k of ['color', 'glowColor'] as const) {
-    const v = opts[k]
-    if (v !== undefined) {
-      Object.assign(p, { [k]: v })
-    }
-  }
-  if (opts.strength !== undefined) {
-    p.strength = opts.strength
-  }
+  layer.params.width = width
+  layer.params.offset = offset
+  layer.params.glow = glowLength
+  applyOptions(layer.params, opts, ['color', 'glowColor', 'strength'])
   return {
+    params: layer.params,
+    schema,
     layer,
     sdf,
     get enabled() {
@@ -144,3 +153,8 @@ export function glow(
     }
   }
 }
+
+export const glowDef = presetDef(
+  { id: 'glow', label: 'Glow', scopes: ['element'], schema },
+  glow
+)

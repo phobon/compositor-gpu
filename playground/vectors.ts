@@ -88,7 +88,7 @@ document.getElementById('next')?.addEventListener('click', async () => {
   }
   busy = true
   await swap()
-  await m.play(900)
+  await m.play({ duration: 0.9 })
   busy = false
 })
 window.__vectors = {

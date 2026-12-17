@@ -1,15 +1,28 @@
-# `compositor-gpu/fx` — authoring contract
+# `compositor-gpu/fx`
 
-The effects layer of `docs/EFFECTS.md`. Built: the runtime spine and
-fullscreen post (M1: `createEffects`, Params, the pointer, `fx.pass`) and
-geometry (M2: Targets, Layers, region passes) and Materials (M3), with
-the presets `blur`, `displace`, `cursorGlow`, `clickRipple`, `ripple`,
-`spotlight`, `textStagger`, `edgeLens` and `touchTrail`.
-M3b added the Layer `simulate` compute hook, Layers that draw a Target's
-glyphs or sample its image, `raw` materials, and TypeGPU externals for
-JS-bodied (`'use gpu'`) hooks. M4 added authoring: `fx.motion`,
-composition of several transforms/motions per element, a `schema` on
-every params object, and one shared runtime per compositor.
+GPU effects over the compositor's mirror of the page: post passes,
+re-shaded elements, new geometry, layer transforms and page
+transitions. The design is `docs/EFFECTS.md`; this file is the
+reference.
+
+## What to reach for
+
+| To | Use |
+| --- | --- |
+| post-process the page, or one element's subtree | `fx.pass` (fullscreen, or with `target`) |
+| re-shade or move an element's own boxes, images or glyphs | `fx.material` |
+| draw new geometry (particles, sprites, faces of a solid) | `fx.layer` (raw floats), or with `item` (a struct per instance) |
+| rebuild geometry when an element moves | `fx.layer({ follow, build })`, `fx.follow` |
+| move, scale, rotate or fade an element without layout | `fx.transform`, `fx.motion` |
+| change between two pages or DOM states | `fx.transition`, `radialReveal`, `layoutMorph`, `morph` |
+| shape from an element's outline | `fx.sdf` |
+| a ready-made effect | the presets (`blur(fx, opts)`, `glow(fx, { target })`, ...) |
+| effects set in JSON and tuned in the editor | `applyConfig`, `defineEffect` for a site's own |
+
+Every preset is `preset(fx, opts)`, with the element (when it takes
+one) as `opts.target`, and returns something with live `params`, a
+`schema`, `enabled` and `destroy()`. A Pass, Layer and Material are
+all of that shape (`Effect`, `fx/define.ts`).
 
 ```ts
 import { createCompositor } from 'compositor-gpu'
@@ -48,10 +61,11 @@ fx.pass({
   downsample?: number | (params, dpr) => number,  // 1-4, see below
   enabled?: true,
   continuous?: false,
-  region?: target | element,        // see Region passes
+  target?: element | Target,        // see Region passes (alias: region)
   idle?: (params, dpr) => boolean,  // region passes: nothing to do now
   key?: (params, dpr) => number     // region passes: what the output depends on
-}) -> Pass { name, params, enabled, continuous, radius, region, destroy() }
+}) -> Pass { name, params, schema, enabled, continuous, radius, region,
+             destroy() }
 ```
 
 - Passes run in creation order, each on the previous one's output. An
@@ -89,18 +103,19 @@ fx.pass({
 ### Fragment signature
 
 ```wgsl
-fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) -> vec4f
+fn effect(uv : vec2f) -> vec4f
 ```
 
 `uv` is [0,1]² over the visible viewport (y down); it goes outside that
-range in the radius margin. `src`/`smp` are the raw source texture and its
-linear clamp sampler; their coordinates are **not** `uv` (the source is the
-whole-canvas scene or a ping-pong texture). Use `sample(uv)`, or
-`textureSampleLevel(src, smp, src_uv(uv), 0.0)`.
+range in the radius margin. Read the source with `sample(uv)`. The
+older form `fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler)`
+is still accepted: `src` / `smp` are the raw source texture and its
+linear clamp sampler, whose coordinates are not `uv` (`src_uv(uv)`
+converts). Both stay in scope as `fx_src` / `fx_smp`.
 
 ### Region passes
 
-With `region`, the pass applies to one element and is not part of the
+With `target` (or `region`), the pass applies to one element and is not part of the
 fullscreen chain. While it is enabled the element is isolated: its
 subtree renders to its own texture (grown by the pass `radius` on every
 side, so a blur spreads past the element), then the pass's stages run on
@@ -109,7 +124,7 @@ element, times the element's own opacity. Same fragment signature:
 
 - `uv` spans the element's border box (its AABB under a transform) and
   goes outside [0,1]² in the radius margin; `fx.viewport` is that box in
-  device px, `fx.scroll` its page position, so `page_to_uv` and
+  CSS px, `fx.page_origin` its page position, so `page_to_uv` and
   `viewport_to_uv` map onto it.
 - Isolation makes the element a stacking context (as `isolation:
   isolate` would). For an element that already is one (positioned,
@@ -128,27 +143,18 @@ your code + the entry points (`fx_vs`, `fx_fs`; avoid those names and the
 `fx_` prefix).
 
 ```wgsl
-struct Frame { viewport: vec2f, scroll: vec2f, time: f32, dpr: f32,
-               vscroll: vec2f };           // core; canvas-sized
-@group(0) @binding(0) var<uniform> frame : Frame;
-
-struct Effect {          // offset
-  time       : f32,      //  0  page clock, s (performance.now() / 1000)
-  elapsed    : f32,      //  4  s since this pass was last enabled
-  viewport   : vec2f,    //  8  visible viewport, device px
-  texel      : vec2f,    // 16  one device px in uv (1 / viewport)
-  scroll     : vec2f,    // 24  viewport's document-space origin, CSS px
-  dpr        : f32,      // 32
-  _pad       : f32,      // 36
-  origin     : vec2f,    // 40  runtime-internal from here on
-  src_origin : vec2f,    // 48
-  src_size   : vec2f,    // 56
-  dst_origin : vec2f,    // 64
-  src_texel  : vec2f,    // 72
-  page_scroll : vec2f,   // 80  the real document scroll
-  alpha      : f32,      // 88  region: the element's opacity
-  _pad2      : f32,      // 92
-};                       // 96 bytes
+struct Effect {
+  time        : f32,    // page clock, s (performance.now() / 1000)
+  elapsed     : f32,    // s since this pass was last enabled
+  viewport    : vec2f,  // the visible viewport (a region: the element's box), CSS px
+  size_px     : vec2f,  // the same, device px
+  texel       : vec2f,  // one device px in uv (1 / size_px)
+  scroll      : vec2f,  // the document scroll, CSS px
+  page_origin : vec2f,  // the page point at uv (0, 0), CSS px
+  dpr         : f32,
+  scale       : f32,    // device px per output texel (see downsample)
+  ...                   // runtime-internal fields
+};
 
 @group(1) @binding(0) var fx_src : texture_2d<f32>;
 @group(1) @binding(1) var fx_smp : sampler;
@@ -160,11 +166,16 @@ fn sample(uv : vec2f) -> vec4f          // source at uv, premultiplied
 fn src_uv(uv : vec2f) -> vec2f          // uv -> source texture coords
 fn viewport_to_uv(p : vec2f) -> vec2f   // viewport CSS px -> uv (via page)
 fn page_to_uv(p : vec2f) -> vec2f       // page CSS px -> uv
+fn uv_to_viewport(uv : vec2f) -> vec2f  // uv -> viewport CSS px
+fn uv_to_page(uv : vec2f) -> vec2f      // uv -> page CSS px
 ```
 
+`fx.viewport` and `fx.scroll` mean the same in passes, layers and
+materials: CSS px, and the document scroll.
+
 `sample` uses `textureSampleLevel(..., 0.0)`, so it is valid in
-non-uniform control flow. A device-pixel step in uv is `fx.texel`; a CSS
-pixel is `fx.texel * fx.dpr`.
+non-uniform control flow. A CSS pixel in uv is `1.0 / fx.viewport`; a
+device pixel is `fx.texel`.
 
 Compile errors are reported by `reportShaderErrors` under `fx:<name>`
 (`fx:<name>#<i>` for stage i > 0).
@@ -421,24 +432,27 @@ clip. Ligatures draw on their first component (the others are empty).
 To replace the mirrored text, pair the layer with a material on the
 same target whose fragment returns `vec4f(0.0)`.
 
-## Quads and Follow
+## Item layers and Follow
 
-Two helpers over Layers for geometry built from an element's frame.
-
-**`fx.quads`** is a Layer whose instances are a TypeGPU struct instead
-of hand-packed floats:
+**`fx.layer({ item })`** is a Layer whose instances are a TypeGPU struct
+instead of hand-packed floats (`fx.quads(opts)` is the same with
+`QuadItem` as the default `item`):
 
 ```ts
 const Side = d.struct({ corners: d.arrayOf(d.vec2f, 4), color: d.vec4f })
-const sides = fx.quads({
+const sides = fx.layer({
   name: 'sides', count: 5,
-  schema?: Side,                     // default QuadItem (this struct)
+  item: Side,                        // QuadItem is this struct
   vertex?: hook, fragment?: hook,    // defaults below
+  follow?: el,                       // rebuild when el moves (below)
+  depth?: true,                      // with follow: FollowOptions.depth
+  build?(frame, layer) { ... },      // with follow: write the instances
   ...                                // any other LayerOptions
 })
 sides.set(i, { corners: [tl, tr, bl, br], color: [r, g, b, a] })
 sides.clear(i?)                      // zero one quad (or all): not drawn
-sides.layer / sides.stride / sides.count
+sides.refresh()                      // run build again (inputs of your own)
+sides.destroy()                      // the layer and its follow
 ```
 
 Fields are f32, vec2f-vec4f and fixed-size arrays of them; the struct
@@ -451,7 +465,7 @@ field the default vertex hook draws the shape between the four corners
 corner, `color` and `extra` from fields of those names (vec4f); the
 default fragment returns `color` premultiplied. So a solid quad needs no
 shader. A custom tgpu.fn hook loads instance `i` as the struct with
-`quadLoader(schema)`:
+`quadLoader(item)`:
 
 ```ts
 const load = quadLoader(Side)
@@ -462,10 +476,15 @@ const vertex = tgpu.fn([d.u32, d.vec2f], Quad)((i, corner) => {
 })
 ```
 
+With `follow`, `build(frame, layer)` runs as `fx.follow`'s callback
+(below): on the next frame, whenever the element's geometry changes, and
+after `refresh()`.
+
 **`fx.follow(el, cb, { depth? })`** calls `cb(frame)` on the next frame
 and whenever the element's geometry changes (box, affine, space and,
 with depth, its 3D chain), before layers upload, so what it writes into a
-Quads draws the same frame. `follow.refresh()` calls it again for inputs
+layer draws the same frame. Use it directly for callbacks that don't
+draw (keeping a param in step with the element's size). `follow.refresh()` calls it again for inputs
 of your own (a thickness setting); `destroy()` ends it. The frame:
 
 ```ts
@@ -664,17 +683,20 @@ const m = fx.motion(el, {              // el: Element or Target
   el, gpu, progress, enabled,
   params: { from, to, ease },          // live: writes apply at once
   schema,                              // { 'from.scale': { type, default, min, max }, ..., ease }
-  play({ duration = 0.6, delay = 0 }), reverse(...), stop(), destroy()
+  play({ duration = 0.6, delay = 0, ease }), reverse(...), stop(),
+  destroy()
 }
 ```
 
 A layer transform (as above) whose channels are interpolated from `from`
 to `to` by `progress`. Channels: `x`, `y` (px), `scale` (multiplies
 `scaleX`/`scaleY`), `scaleX`, `scaleY`, `rotate` (deg), `opacity`.
-Outside 0..1 progress extrapolates linearly. `play()`/`reverse()` run a
-basic rAF tween of `progress` (duration scaled by the distance left) and
-resolve when done or stopped; anything richer (scroll triggers,
-staggers, springs) comes from a motion library setting `progress`.
+Outside 0..1 progress extrapolates linearly. `play()`/`reverse()` tween
+`progress` with the config's tween (`Timing`: seconds, and `ease` a
+cubic-bezier or `{ spring: { visualDuration, bounce } }`, linear by
+default; the duration is scaled by the distance left) and resolve when
+done or stopped; scroll triggers and staggers come from a motion
+library setting `progress`.
 `schema` lists the channels given in `from` or `to` (both sides) and
 `ease`, with ranges, for tuning UIs. Without WebGPU, `progress` and
 `params` still work and nothing renders.
@@ -753,7 +775,7 @@ Manual (tabs, buttons): set `m.progress`, or `m.play()` / `m.reverse()`.
 const t = fx.transition({
   name: 'reveal',
   params: { progress: { type: 'f32', default: 0, min: 0, max: 1 } },
-  fragment: wgsl,          // effect(uv, src, smp), with prev(uv) in scope
+  fragment: wgsl,          // effect(uv), with prev(uv) in scope
   timeout: 1500            // ms settled() waits at most
 })
 
@@ -764,7 +786,7 @@ await gsap.to(t.params, { progress: 1, duration: 0.6 })
 t.end()                    // disable, free the snapshot
 ```
 
-A fullscreen pass (no `region`, `image`, `radius` or `downsample`)
+A fullscreen pass (no `target`, `image`, `radius` or `downsample`)
 whose fragment can read the outgoing page: `prev(uv)` is the visible
 viewport as it was on the frame after `capture()`, premultiplied, over
 the same `uv` as `sample(uv)` (which is the live, incoming page).
@@ -957,7 +979,7 @@ Every hook takes a `tgpu.fn` with the hook's signature in place of WGSL:
 
 | hook | signature |
 | --- | --- |
-| pass `fragment` | `([d.vec2f, d.texture2d(d.f32), d.sampler()], d.vec4f)` |
+| pass `fragment` | `([d.vec2f], d.vec4f)` (or `[d.vec2f, d.texture2d(d.f32), d.sampler()]`) |
 | material `vertex` | `([d.vec2f, d.vec2f, d.vec2f, d.u32], d.vec2f)` |
 | material `fragment` | `([MatIn], d.vec4f)` |
 | layer `vertex` | `([d.u32, d.vec2f], Quad)` |
@@ -970,7 +992,7 @@ fields. The runtime resolves a primitive's tgpu.fn hooks in one
 suffixes and can't clash with the module's own) behind wrappers that
 call them, so shared dependencies are emitted once.
 
-- **WGSL-bodied** (`tgpu.fn(...)(\`(uv, src, smp) { ... }\`)`): the body
+- **WGSL-bodied** (`tgpu.fn(...)(\`(uv) { ... }\`)`): the body
   is pasted as written, so it can use the module's declarations
   (`sample`, `fx`, `params`, `pointer`, `data`, ...) directly.
 - **JS-bodied** (`'use gpu'`) functions need `unplugin-typegpu` in the
@@ -981,7 +1003,7 @@ call them, so shared dependencies are emitted once.
 ```ts
 import { gpu, MatIn } from 'compositor-gpu/fx'
 const p = gpu.params(schema)     // p.strength.$ : typed, per schema
-gpu.time.$ / gpu.elapsed.$ / gpu.dpr.$
+gpu.time.$ / gpu.elapsed.$ / gpu.dpr.$ / gpu.viewport.$ / gpu.scroll.$
 gpu.pointer.pos.$ / .page / .vel / .follow / .followVel / .down /
   .seen / .clicksN, gpu.pointer.click(k)
 gpu.pass.sample(uv) / viewportToUv(p) / pageToUv(p) / image(uv) /
@@ -1002,18 +1024,24 @@ layer draws nothing).
 
 ## Presets
 
-- `blur(fx, { radius = 8, region? })`: separable Gaussian, two stages,
+Each takes `(fx, opts)`; those that apply to an element take it as
+`opts.target` (Element or Target; passes also accept `region`), and
+those marked "page or element" run fullscreen without one. Each module
+exports its registry entry as `<name>Def` (`blurDef`, ...), which the
+config uses.
+
+- `blur(fx, { radius = 8, target? })`: separable Gaussian, two stages,
   param `radius` (CSS px reach, σ = radius / 3, ≤ 32 taps per side,
   spread past that); declares `radius` as its sampling radius.
 - `progressiveBlur(fx, { radius = 16, edges = [0, 1, 1, 1], width =
-  [0.25, 0.4], corners = 1, curve = 1.5, region? })`: the same Gaussian
+  [0.25, 0.4], corners = 1, curve = 1.5, target? })`: the same Gaussian
   with a radius that grows toward the weighted edges (top, right,
   bottom, left) over `width` (uv fraction, x then y). `corners` blends
   the union of the side and top/bottom ramps (0: bands) toward their
   product (1: corners only). Amount^`curve` × `radius`; ≤ 24 taps per
   side; each axis uses the radius at the pixel it writes.
 - `displace(fx, { strength = 6, scale = 80, speed = 0.3, pointerStrength
-  = 0, pointerRadius = 160, mode = 'lens', region? })`: samples
+  = 0, pointerRadius = 160, mode = 'lens', target? })`: samples
   `strength` CSS px away along a value-noise vector of feature size
   `scale`, drifting at `speed`; with `pointerStrength > 0` it also warps
   the scene around `pointer.follow` within `pointerRadius`. Param `mode`
@@ -1025,7 +1053,7 @@ layer draws nothing).
 - `cursorGlow(fx, { radius = 160, intensity = 0.35, color = '#fff',
   place = 'above' })`: one viewport-space quad on the eased follower, a
   radial falloff; `place: 'below'` lights up behind content.
-- `dissolve(fx, target, { progress = 0, scale = 40, softness = 0.1,
+- `dissolve(fx, { target, progress = 0, scale = 40, softness = 0.1,
   direction = [0, 1], sweep = 0.35, edge = 0, edgeColor = '#fff', hold
   = true })`: a Material over all kinds that shows each pixel once
   `progress` passes its threshold: value noise (feature size `scale` CSS
@@ -1033,7 +1061,7 @@ layer draws nothing).
   target's box along `direction`. `softness` is the fade width and
   `edge` a rim in `edgeColor` at the front, in threshold units. Hides
   the target's DOM paint while enabled; progress 1 draws as without it.
-- `ripple(fx, target, { amplitude = 8, wavelength = 24, speed = 360,
+- `ripple(fx, { target, amplitude = 8, wavelength = 24, speed = 360,
   duration = 1.2 })`: an image Material (fragment only, `mat_sample`): a
   wave packet travelling out from each recent click; `continuous` only
   while the newest one runs.
@@ -1048,8 +1076,8 @@ layer draws nothing).
 - `edgeLens(fx, { top = 0.15, topBand = 0.2, bottom = 0.15, bottomBand =
   0.2 })`: a fullscreen pass magnifying bands at the viewport's top and
   bottom toward each edge's centre. Pair with `canvasPin: 'viewport'`.
-- `touchTrail(trail, { drag = 1, tap = 56, tapSpeed = 2400, spokes = 6,
-  tapMs = 250 })`: touch listeners feeding `trail.stroke()` (a finger's
+- `touchTrail(fx, { trail, drag = 1, tap = 56, tapSpeed = 2400, spokes
+  = 6, tapMs = 250 })`: touch listeners feeding `trail.stroke()` (a finger's
   path, scroll drags included; a tap leaves `spokes` radial strokes).
   `params` is read per event; `destroy()` removes the listeners.
 - `clickRipple(fx, { radius = 80, width = 2, duration = 0.6, color =
@@ -1058,14 +1086,14 @@ layer draws nothing).
   fade; `continuous` only while the newest ripple runs.
 - `rgbSplit(fx, { amount = 6, reach = 600, radius = 0, mode =
   'radial', followPointer = false, center = [0.5, 0.5], direction = [1,
-  0], region? })`: red sampled `amount` CSS px one way, blue the other,
+  0], target? })`: red sampled `amount` CSS px one way, blue the other,
   green in place; alpha is the largest of the three. Radial (param
   `mode` 0) offsets along the line from `center` (uv) or the eased
   follower, growing with distance up to `amount` at `reach` CSS px;
   linear (1) along `direction`. `radius > 0` fades the split out by that
   distance from the centre. Declares `amount` as its radius.
 - `glitchSlices(fx, { amount = 24, height = 14, density = 0.3, split =
-  4, rate = 12, seed = 0, region? })`: bands about `height` CSS px tall
+  4, rate = 12, seed = 0, target? })`: bands about `height` CSS px tall
   (jittered per group of three); a `density` share shift sideways by up
   to `amount` with red and blue split a further `split` px. Reseeds
   `rate` times a second (0 holds the pattern). Declares `amount + split`
@@ -1076,7 +1104,7 @@ layer draws nothing).
   from `center`, 1 at a centred vignette's corners), then the whole
   viewport toward `flashColor` by `flash`. Fullscreen only.
 - `lens(fx, { radius = 160, strength = 0.4, fringe = 4, edge = 24,
-  followPointer = true, center?, region? })`: a fisheye within `radius`
+  followPointer = true, center?, target? })`: a fisheye within `radius`
   CSS px of the eased follower (or `center`, uv): sample radius ×
   (1 − strength × (1 − t²)), t = distance / radius, so the middle
   magnifies and content near the rim is squeezed (text bends round it);
@@ -1085,9 +1113,10 @@ layer draws nothing).
   unchanged. Declares `fringe` as its radius.
 - `shockwave(fx, { speed = 520, life = 2.2, decay = 0.9, bulge = 0.22,
   width = 140, zoom = 0.08, split = 0.03, fringe = 6, taps = 8,
-  enabled = false })` returns `{ pass, play(at?), destroy() }`.
-  `play(at)` starts a wave from an element's or target's centre, a page
-  point `[x, y]` (CSS px), or the viewport's middle, and switches the
+  enabled = false })` returns `{ params, schema, enabled, pass,
+  play({ at? }), destroy() }`. `play({ at })` starts a wave from an
+  element's or target's centre, a pointer or mouse event's position, a
+  viewport point `[x, y]` (CSS px), or the viewport's middle, and switches the
   pass off after `life` s; a running wave restarts; nothing under
   reduced motion. The wave: a gaussian ring `width` px across whose
   front moves out at `speed` px/s from `origin` (starting as a bulge),
@@ -1098,15 +1127,15 @@ layer draws nothing).
   fringe along the radius. Age is `fx.elapsed`: enabling the pass
   directly shows the wave at that age and leaves it on. Pixels off the
   ring copy through. Fullscreen only.
-- `glow(fx, el, { color = '#fff', width = 2, offset = 3, glowColor =
+- `glow(fx, { target, color = '#fff', width = 2, offset = 3, glowColor =
   '#7aa2ff', glow = 10, strength = 0.8, spread, enabled = true })` returns
-  `{ layer, sdf, enabled, destroy() }`: a `width` px outline `offset` px
-  out from whatever `el` draws and a glow fading over `glow` px past it,
+  `{ params, schema, layer, sdf, enabled, destroy() }`: a `width` px
+  outline `offset` px out from whatever `target` draws and a glow fading over `glow` px past it,
   from the element's distance field (`spread` defaults to room for both),
   drawn under the element. `width` 0 or `glow` 0 turns either off.
 - `layoutMorph(fx, { root = document, timeout = 1500, shockwave = null,
-  scroll = 'stay' })` returns `{ capture(), settled(), progress, play(ms = 700, ease),
-  end(), destroy(), keys, pass }`. A keyed layout morph between two DOM
+  scroll = 'stay' })` returns `{ capture(), settled(), progress,
+  play({ duration = 0.7, ease }), end(), destroy(), keys, pass }`. A keyed layout morph between two DOM
   states: `capture()` measures every `[data-gpu-morph]` element and holds
   the page; swap the DOM; `settled()` waits for the incoming mirror and
   pairs elements by key (DOM order, up to `MAX_PAIRS` = 16; a pair with
@@ -1133,7 +1162,7 @@ layer draws nothing).
   subpath on one side only grows from or shrinks to its centroid. Up to
   `MAX_SHAPES` (16) shapes and `MAX_CONTOURS` (24) subpaths in all; past
   that the svg cross-fades as a box. Under reduced motion the pages
-  cross-fade (150 ms). Elements with a CSS transform pair by their
+  cross-fade (0.15 s). Elements with a CSS transform pair by their
   bounding boxes. A swap that scrolls (a route change back to the top)
   works: the old page is held as it was on screen and the new boxes are
   measured where they are after the swap. A scroll while the morph
@@ -1144,10 +1173,10 @@ layer draws nothing).
   with a scroll between `capture()` and `settled()` too (a change on a
   page the reader may be scrolling, such as one set off by scrolling it
   into view); during the hold itself it stays put.
-- `morph(fx, el, { pieces = 16, spread = 0.5, arc = 0.2, spin = 0.4,
-  swap = 0.5, soft = 0.5, shockwave = null })` returns `{ capture(),
-  settled(timeout = 1500), progress, play(ms = 1100, ease), end(),
-  destroy(), layer }`. Text in place: `capture()` copies the element's
+- `morph(fx, { target, pieces = 16, spread = 0.5, arc = 0.2, spin =
+  0.4, swap = 0.5, soft = 0.5, shockwave = null })` returns `{
+  capture(), settled(timeout = 1500), progress, play({ duration = 1.1,
+  ease, keep }), end(), destroy(), layer }`. Text in place: `capture()` copies the element's
   glyphs as drawn and draws them from the copy (the live text hidden);
   change the text; `settled()` waits for the new text and pairs the two
   strings. Unchanged graphemes (LCS) move as whole glyphs; changed ones
@@ -1169,10 +1198,10 @@ layer draws nothing).
   into segments that fly in from scattered points (within `distance`
   px, turning by up to `spin` rad) and form it as `progress` goes 0 -> 1
   (nothing at 0, the text exactly at 1); `scatter(opts)` flies them
-  apart (the text at 0, nothing at 1). `play(ms, ease, true)` stays at 1
+  apart (the text at 0, nothing at 1). `play({ keep: true })` stays at 1
   instead of ending (keep a scattered text gone; `end()` brings it
   back). Under reduced motion both fade in place.
-- `reveal(fx, target, { progress = 0, blur = 12, split = 8, glitch =
+- `reveal(fx, { target, progress = 0, blur = 12, split = 8, glitch =
   24, height = 10, density = 0.35, wash = 0, washColor = '#fff', fade =
   0.35, seed = 0 })`: an element's entrance as one region pass (three
   stages: blur x, blur y, the rest). It fades in over the first `fade`
@@ -1185,7 +1214,7 @@ layer draws nothing).
 
   ```ts
   const rs = [...document.querySelectorAll('h1, p')].map((el, i) =>
-    reveal(fx, el, { seed: i }))
+    reveal(fx, { target: el, seed: i }))
   gsap.to(rs.map((r) => r.params), {
     progress: 1, duration: 0.9, stagger: 0.08, ease: 'power2.out',
     onComplete: () => rs.forEach((r) => r.destroy())
@@ -1214,8 +1243,9 @@ layer draws nothing).
   progress (`playground/gallery.html`).
 - `radialReveal(fx, { soft = 48, band = 120, warp = 24, fringe = 6,
   fromPointer = true, timeout? })`: a Transition (see Transitions). A
-  circle grows from `params.center` (uv; capture() sets it to the
-  pointer unless `fromPointer: false`) to past the farthest corner as
+  circle grows from `params.center` (uv; `capture({ at })` sets it to
+  `at`, an element, event or viewport point, else to the pointer unless
+  `fromPointer: false`) to past the farthest corner as
   `params.progress` goes 0 → 1, the incoming page inside, a `soft` px
   edge. Within `band` px of the edge both pages bend inward by up to
   `warp` px and split red/blue by up to `fringe` px, scaled by
@@ -1242,9 +1272,31 @@ live.resolve()           // match elements mounted since
 live.destroy()
 ```
 
-Effects come from the registry: `listEffects()`, `getEffect(id)`,
-`registerEffect({ id, label, scopes, schema, impulse?, create(fx, el)
-})` for a site's own. Element effects are created on every element
+Effects come from the registry: `listEffects()`, `getEffect(id)`, and
+`registerEffect(def)` for a site's own. `defineEffect` builds that
+definition with the params block made for you:
+
+```ts
+const lift = defineEffect({
+  id: 'lift', label: 'Lift', scopes: ['element'], schema,
+  create(fx, el, params, state) {
+    // params: live values at the schema's defaults; state.enabled
+    const apply = () => { /* read params, write styles */ }
+    apply()
+    return {
+      changed: apply,          // after any param write
+      enabled(on) { ... },     // optional
+      play(at) { ... },        // optional, with `impulse: true`
+      destroy() { ... },
+    }
+  },
+})
+registerEffect(lift)
+```
+
+An effect that is one pass, layer or material is a preset:
+`presetDef({ id, label, scopes, schema }, (fx, { target }) =>
+fx.pass({ ..., target }))`. Element effects are created on every element
 `{ "fx": "name" }` (`data-fx`) or `{ "selector": ... }` matches. Triggers
 (`load`, `enter`, `exit`, `pointerenter`, `pointerleave`, `pointerdown`,
 `pointerup`, `click`) tween params to `to` (or `"rest"`), switch
@@ -1295,3 +1347,18 @@ if (module.hot) {
 clicks } })` pins those inputs (`dt` is every layer's `fx.dt`) (velocities read as zero; the follower
 doesn't keep the loop alive); `null` clears it. Used by `test/fx/run.ts`;
 not for production code.
+
+## Appendix: history
+
+- M1: `createEffects`, Params, the pointer, fullscreen `fx.pass`.
+- M2: Targets, Layers, region passes.
+- M3: Materials. M3b: the Layer `simulate` hook, Layers that draw a
+  Target's glyphs or sample its image, `raw` materials, TypeGPU
+  externals for `'use gpu'` hooks.
+- M4: `fx.motion`, several transforms and motions per element composed
+  into one, a `schema` on every params object, one shared runtime per
+  compositor.
+- 2026-12 (docs/fx_api_review.md): presets as `preset(fx, { target })`
+  with `<name>Def` registry entries, `defineEffect`, `play(timing)` in
+  seconds, `fn effect(uv)`, item layers with `follow`, and the pass
+  struct's `viewport` in CSS px (`size_px`, `page_origin`).

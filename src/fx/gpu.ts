@@ -78,6 +78,11 @@ export const gpu = {
   /** s since the effect was last enabled (every kind). */
   elapsed: snippet('fx.elapsed', d.f32),
   dpr: snippet('fx.dpr', d.f32),
+  /** The visible viewport, CSS px (every kind; a region pass: the
+   * element's box). */
+  viewport: snippet('fx.viewport', d.vec2f),
+  /** The document scroll, CSS px (every kind). */
+  scroll: snippet('fx.scroll', d.vec2f),
   pointer,
   /** With `trail` (any kind): the field at p, viewport CSS px. */
   trail: {

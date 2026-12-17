@@ -1,74 +1,105 @@
+import { applyOptions } from '../define'
 import type { Effects } from '../effects'
 import type { Layer } from '../layer'
 import type { Target } from '../target'
 
-// A 3D carousel of the given elements' images: one plane per image on a
-// ring of `radius` CSS px, seen in perspective (`fov` degrees, from
-// `distance` px in front of the ring's centre, tilted `tilt` degrees
-// about the horizontal), turned `rotation` degrees and spinning at
-// `speed` degrees a second, centred on the viewport plus `offset`.
-// Planes are `width` px wide with the image's aspect (cover-fitted,
-// `corner` px rounded), shaded toward `far` at the back, drawn back to
-// front over everything (viewport space) at `opacity`, with an optional
-// `backdrop` colour filling the viewport behind them. The projection is
-// computed on the CPU each frame (a handful of planes); the fragment
-// divides by the interpolated 1/z, so textures are perspective-correct.
+// Gallery: a 3D carousel of the given elements' images.
+//
+// One plane per image on a ring of `radius` CSS px, seen in perspective:
+// a camera `distance` px in front of the ring's centre with a vertical
+// field of view of `fov` degrees, the ring tilted `tilt` degrees toward
+// it. The ring is turned `rotation` degrees, spins at `speed` degrees a
+// second, and is centred on the viewport plus `offset` px.
+//
+// Planes are `width` px wide with their image's aspect (the image cover-
+// fitted, the corners rounded by `corner` px), darkened toward `far` at
+// the back of the ring, and drawn back to front over everything
+// (viewport space) at `opacity`. An optional `backdrop` colour fills the
+// viewport behind them.
+//
+// The projection runs on the CPU each frame (there are only a handful of
+// planes). A Layer with a raw stride: each instance is 16 floats,
+//
+//   0..11  the four corners, top-left, top-right, bottom-left,
+//          bottom-right: x, y (viewport px) and q = distance / depth
+//   12     which image (-1: the backdrop instance)
+//   13     shade (1 at the front, `far` at the back)
+//   14     the plane's aspect (w / h)
+//
+// The vertex stage passes (uv · q, q) on, and the fragment divides by
+// the interpolated q, so the image is perspective-correct.
 
 const VERTEX = /* wgsl */ `
 fn vertex(i : u32, corner : vec2f) -> Quad {
-  let c = u32(corner.x + 0.5) + 2u * u32(corner.y + 0.5);
-  let q = data(i, c * 3u + 2u);
-  var o : Quad;
-  o.pos = vec2f(data(i, c * 3u), data(i, c * 3u + 1u));
-  o.uv = corner;
-  o.color = vec4f(data(i, 12u), data(i, 13u), data(i, 14u), data(i, 15u));
-  o.extra = vec4f(corner * q, q, 0.0);
-  return o;
+  let index = u32(corner.x + 0.5) + 2u * u32(corner.y + 0.5);
+  let q = data(i, index * 3u + 2u);
+  var out : Quad;
+  out.pos = vec2f(data(i, index * 3u), data(i, index * 3u + 1u));
+  out.uv = corner;
+  // image, shade, aspect, unused
+  out.color = vec4f(data(i, 12u), data(i, 13u), data(i, 14u), data(i, 15u));
+  out.extra = vec4f(corner * q, q, 0.0);
+  return out;
 }
 `
 
 const FRAGMENT = /* wgsl */ `
-fn gal_box(p : vec2f, b : vec2f, r : f32) -> f32 {
-  let q = abs(p) - b + r;
-  return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+fn gal_box(p : vec2f, half_size : vec2f, radius : f32) -> f32 {
+  let q = abs(p) - half_size + radius;
+  return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
 fn fragment(q : Quad, i : u32) -> vec4f {
-  let uv = q.extra.xy / q.extra.z;
-  let back = q.color.x < 0.0;
-  let k = u32(max(q.color.x, 0.0) + 0.5);
+  let uv = q.extra.xy / q.extra.z;          // perspective-correct
+  let isBackdrop = q.color.x < 0.0;
+  let image = u32(max(q.color.x, 0.0) + 0.5);
   let shade = q.color.y;
   let aspect = max(q.color.z, 1e-3);
+
   // Cover-fit the image into the plane.
-  let isz = image_size_at(k);
-  let ia = select(aspect, isz.x / max(isz.y, 1.0), isz.x > 0.0);
-  let sx = select(1.0, aspect / ia, ia > aspect);
-  let sy = select(ia / aspect, 1.0, ia > aspect);
-  let t = vec2f(0.5) + (uv - vec2f(0.5)) * vec2f(sx, sy);
-  let c = image_at(k, t);
-  // Rounded edge, anti-aliased in screen space.
+  let imageSize = image_size_at(image);
+  let imageAspect = select(aspect, imageSize.x / max(imageSize.y, 1.0), imageSize.x > 0.0);
+  let wider = imageAspect > aspect;
+  let scaleX = select(1.0, aspect / imageAspect, wider);
+  let scaleY = select(imageAspect / aspect, 1.0, wider);
+  let texel = vec2f(0.5) + (uv - vec2f(0.5)) * vec2f(scaleX, scaleY);
+  let colour = image_at(image, texel);
+
+  // Rounded corners, anti-aliased in screen space.
   let size = vec2f(params.width, params.width / aspect);
-  let d = gal_box(uv * size - size * 0.5, size * 0.5,
+  let edge = gal_box(uv * size - size * 0.5, size * 0.5,
     min(params.corner, min(size.x, size.y) * 0.5));
-  let cov = clamp(0.5 - d / max(fwidth(d), 1e-4), 0.0, 1.0);
-  let plane = vec4f(c.rgb * shade, c.a) * cov;
-  let bg = vec4f(params.backdrop.rgb * params.backdrop.a, params.backdrop.a);
-  return select(plane, bg, back) * params.opacity;
+  let coverage = clamp(0.5 - edge / max(fwidth(edge), 1e-4), 0.0, 1.0);
+
+  let plane = vec4f(colour.rgb * shade, colour.a) * coverage;
+  let backdrop = vec4f(params.backdrop.rgb * params.backdrop.a, params.backdrop.a);
+  return select(plane, backdrop, isBackdrop) * params.opacity;
 }
 `
 
 const schema = {
+  /** Degrees the ring is turned (added to the spin). */
   rotation: { type: 'f32', default: 0, min: -360, max: 360 },
+  /** Spin, degrees a second. */
   speed: { type: 'f32', default: 12, min: -180, max: 180 },
+  /** The ring's radius, CSS px. */
   radius: { type: 'f32', default: 420, min: 0, max: 2000 },
+  /** A plane's width, CSS px. */
   width: { type: 'f32', default: 220, min: 10, max: 1200 },
+  /** Degrees the ring leans toward the camera. */
   tilt: { type: 'f32', default: 12, min: -80, max: 80 },
+  /** Vertical field of view, degrees. */
   fov: { type: 'f32', default: 50, min: 10, max: 120 },
+  /** From the camera to the ring's centre, CSS px. */
   distance: { type: 'f32', default: 1200, min: 100, max: 6000 },
+  /** Brightness at the back of the ring (1 at the front). */
   far: { type: 'f32', default: 0.45, min: 0, max: 1 },
+  /** Corner radius, CSS px. */
   corner: { type: 'f32', default: 10, min: 0, max: 200 },
   opacity: { type: 'f32', default: 1, min: 0, max: 1 },
+  /** The ring's centre from the viewport's, CSS px. */
   offset: { type: 'vec2', default: [0, 0] },
+  /** Fills the viewport behind the planes. */
   backdrop: { type: 'color', default: '#00000000' }
 } as const
 
@@ -109,20 +140,22 @@ export function gallery(
   const targets = opts.images.map((x) =>
     x instanceof Element ? fx.target(x) : x
   )
-  const n = targets.length
-  const fallback = opts.aspect ?? 0.75
-  // Per plane: centre depth and projected corners, for sorting.
-  const planes = targets.map((t, k) => ({
-    k,
-    t,
-    z: 0,
-    v: new Float32Array(16)
+  const count = targets.length
+  const fallbackAspect = opts.aspect ?? 0.75
+  // Per plane: its instance floats and mean depth, for sorting back to
+  // front.
+  const planes = targets.map((target, index) => ({
+    index,
+    target,
+    depth: 0,
+    floats: new Float32Array(STRIDE)
   }))
   let lastTime: number | null = null
-  let turned = 0
+  let spun = 0 // degrees turned by `speed` so far
+
   const layer = fx.layer({
     name: opts.name ?? 'gallery',
-    count: n + 1,
+    count: count + 1, // the backdrop, then the planes
     stride: STRIDE,
     space: 'viewport',
     place: 'above',
@@ -138,70 +171,79 @@ export function gallery(
       const dt = lastTime === null ? 0 : Math.min(time - lastTime, 1 / 15)
       lastTime = time
       if (!fx.reducedMotion) {
-        turned += p.speed * dt
+        spun += p.speed * dt
       }
       l.continuous = p.speed !== 0
-      const vw = ctx.width
-      const vh = ctx.height
-      const cx = vw / 2 + (p.offset[0] ?? 0)
-      const cy = vh / 2 + (p.offset[1] ?? 0)
-      const f = vh / 2 / Math.tan((p.fov * RAD) / 2)
-      const ct = Math.cos(p.tilt * RAD)
-      const st = Math.sin(p.tilt * RAD)
-      const D = p.distance
-      for (const pl of planes) {
-        const img = pl.t.image
-        const aspect = img && img.height > 0 ? img.width / img.height : fallback
+
+      const viewW = ctx.width
+      const viewH = ctx.height
+      const centreX = viewW / 2 + (p.offset[0] ?? 0)
+      const centreY = viewH / 2 + (p.offset[1] ?? 0)
+      const focal = viewH / 2 / Math.tan((p.fov * RAD) / 2)
+      const cosTilt = Math.cos(p.tilt * RAD)
+      const sinTilt = Math.sin(p.tilt * RAD)
+      const distance = p.distance
+
+      for (const plane of planes) {
+        const image = plane.target.image
+        const aspect =
+          image && image.height > 0
+            ? image.width / image.height
+            : fallbackAspect
         const w = p.width
         const h = w / aspect
-        const a = (p.rotation + turned) * RAD + (2 * Math.PI * pl.k) / n
-        const ca = Math.cos(a)
-        const sa = Math.sin(a)
-        let zsum = 0
-        for (let c = 0; c < 4; c++) {
-          const x = ((c & 1) - 0.5) * w
-          const y = ((c >> 1) - 0.5) * h
+        const angle =
+          (p.rotation + spun) * RAD + (2 * Math.PI * plane.index) / count
+        const cosA = Math.cos(angle)
+        const sinA = Math.sin(angle)
+        let depthSum = 0
+        for (let corner = 0; corner < 4; corner++) {
+          const x = ((corner & 1) - 0.5) * w
+          const y = ((corner >> 1) - 0.5) * h
           // Around the ring (about y), then tilted (about x); y is down.
-          const rx = x * ca - p.radius * sa
-          const rz = -x * sa - p.radius * ca
-          const ty = y * ct - rz * st
-          const tz = y * st + rz * ct
-          const z = Math.max(D + tz, 1)
-          pl.v[c * 3] = cx + (f * rx) / z
-          pl.v[c * 3 + 1] = cy + (f * ty) / z
-          pl.v[c * 3 + 2] = D / z
-          zsum += z
+          const ringX = x * cosA - p.radius * sinA
+          const ringZ = -x * sinA - p.radius * cosA
+          const tiltedY = y * cosTilt - ringZ * sinTilt
+          const tiltedZ = y * sinTilt + ringZ * cosTilt
+          const depth = Math.max(distance + tiltedZ, 1)
+          plane.floats[corner * 3] = centreX + (focal * ringX) / depth
+          plane.floats[corner * 3 + 1] = centreY + (focal * tiltedY) / depth
+          plane.floats[corner * 3 + 2] = distance / depth
+          depthSum += depth
         }
-        pl.z = zsum / 4
-        // Depth 0 at the front of the ring, 1 at the back.
+        plane.depth = depthSum / 4
+        // 0 at the front of the ring, 1 at the back.
         const back = Math.min(
-          Math.max((pl.z - (D - p.radius)) / (2 * p.radius || 1), 0),
+          Math.max(
+            (plane.depth - (distance - p.radius)) / (2 * p.radius || 1),
+            0
+          ),
           1
         )
-        pl.v[12] = pl.k
-        pl.v[13] = 1 - back * (1 - p.far)
-        pl.v[14] = aspect
-        pl.v[15] = 0
+        plane.floats[12] = plane.index
+        plane.floats[13] = 1 - back * (1 - p.far)
+        plane.floats[14] = aspect
+        plane.floats[15] = 0
       }
-      planes.sort((x, y) => y.z - x.z)
-      const d = l.data
-      // Instance 0: the backdrop, the whole viewport.
-      d.fill(0, 0, STRIDE)
-      const corners = [0, 0, vw, 0, 0, vh, vw, vh]
-      for (let c = 0; c < 4; c++) {
-        d[c * 3] = corners[c * 2] ?? 0
-        d[c * 3 + 1] = corners[c * 2 + 1] ?? 0
-        d[c * 3 + 2] = 1
+      planes.sort((a, b) => b.depth - a.depth)
+
+      const data = l.data
+      // Instance 0: the backdrop, over the whole viewport at q = 1.
+      data.fill(0, 0, STRIDE)
+      const viewCorners = [0, 0, viewW, 0, 0, viewH, viewW, viewH]
+      for (let corner = 0; corner < 4; corner++) {
+        data[corner * 3] = viewCorners[corner * 2] ?? 0
+        data[corner * 3 + 1] = viewCorners[corner * 2 + 1] ?? 0
+        data[corner * 3 + 2] = 1
       }
-      d[12] = -1
-      planes.forEach((pl, j) => {
-        d.set(pl.v, (j + 1) * STRIDE)
+      data[12] = -1
+      planes.forEach((plane, order) => {
+        data.set(plane.floats, (order + 1) * STRIDE)
       })
       l.markDirty()
     }
   })
-  const p = layer.params
-  for (const k of [
+  applyOptions(layer.params, opts, [
     'rotation',
     'speed',
     'radius',
@@ -211,15 +253,8 @@ export function gallery(
     'distance',
     'far',
     'corner',
-    'opacity'
-  ] as const) {
-    const v = opts[k]
-    if (v !== undefined) {
-      p[k] = v
-    }
-  }
-  if (opts.backdrop !== undefined) {
-    ;(p as { backdrop: unknown }).backdrop = opts.backdrop
-  }
+    'opacity',
+    'backdrop'
+  ])
   return layer
 }

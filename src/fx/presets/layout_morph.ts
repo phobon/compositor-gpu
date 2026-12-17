@@ -11,8 +11,11 @@ import {
 } from '../path_shapes'
 import type { Transform } from '../transform'
 import type { Transition } from '../transition'
+import { type Timing, tweenNumber } from '../tween'
 import { type Morph, type MorphOptions, morph } from './morph'
 import type { Shockwave } from './shockwave'
+
+const LINEAR: [number, number, number, number] = [0, 0, 1, 1]
 
 // Keyed layout morphs between two DOM states (M5d-2; docs/EFFECTS.md,
 // Morph). Elements carrying `data-gpu-morph="key"` in both states are
@@ -27,7 +30,7 @@ import type { Shockwave } from './shockwave'
 //   await m.capture()      // old boxes measured, the page held
 //   swapTheDom()
 //   await m.settled()      // the incoming mirror complete; pairs made
-//   await m.play(700, ease) // or tween m.progress, then m.end()
+//   await m.play({ duration: 0.7 }) // or tween m.progress, then m.end()
 //
 // Cut-outs carry what was behind the old element (a page background
 // moves with it); an old spot left behind shows the new page. A keyed
@@ -126,8 +129,8 @@ fn lm_shift() -> vec4f {
   if (params.held > 0.5) {
     return vec4f(0.0);
   }
-  let css = fx.viewport / fx.dpr;
-  let s = fx.page_scroll;
+  let css = fx.viewport;
+  let s = fx.scroll;
   return vec4f((s - params.anchor.xy) / css, (s - params.anchor.zw) / css);
 }
 
@@ -205,7 +208,7 @@ fn lm_holes(first : u32, n : u32, q : vec2f, px : vec4f, fill : vec4f,
   return o;
 }
 
-fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) -> vec4f {
+fn effect(uv : vec2f) -> vec4f {
   let t = clamp(params.progress, 0.0, 1.0);
   // Exact at either end (mix may round).
   let live = sample(uv);
@@ -215,7 +218,7 @@ fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) -> vec4f {
   if (t >= 1.0) {
     return live;
   }
-  let css = fx.viewport / fx.dpr;
+  let css = fx.viewport;
   let p = uv * css;
   // uv in the snapshot (old boxes, holes and the old page are there).
   let shift = lm_shift();
@@ -413,7 +416,7 @@ export interface LayoutMorphOptions {
   shockwave?: Shockwave | null
   /** Changed text in text-only pairs morphs as glyph segments with these
    * morph options (presets/morph.ts); false: it cross-fades. Default {}. */
-  text?: Omit<MorphOptions, 'shockwave' | 'name'> | false
+  text?: Omit<MorphOptions, 'shockwave' | 'name' | 'target'> | false
   /** A scroll between capture() and settled(): 'stay' (default) keeps the
    * outgoing page where it was on screen (a route change scrolling to
    * the top); 'follow' moves it with the page (a change on a page the
@@ -431,9 +434,9 @@ export interface LayoutMorph {
   settled(): Promise<void>
   /** 0 = the outgoing page, 1 = the incoming page. */
   progress: number
-  /** Tween progress 0 -> 1 over `ms` (default 700) with `ease` (default
-   * linear), then end(). */
-  play(ms?: number, ease?: (t: number) => number): Promise<void>
+  /** Tween progress 0 -> 1 (`duration` default 0.7 s, `ease` default
+   * linear), then end(). Under reduced motion a 0.15 s cross-fade. */
+  play(opts?: Timing): Promise<void>
   /** Back to the live page; frees the snapshot and the transforms. */
   end(): void
   destroy(): void
@@ -715,7 +718,8 @@ export function layoutMorph(
   const morphOf = (k: number, el: Element): Morph => {
     let m = morphs[k]
     if (!m) {
-      m = morph(fx, el, {
+      m = morph(fx, {
+        target: el,
         ...(opts.text || {}),
         name: `${opts.name ?? 'layout-morph'}-text-${k}`
       })
@@ -1038,28 +1042,30 @@ export function layoutMorph(
       sp.progress = t
       place(t)
     },
-    play(ms = 700, ease = (t) => t) {
+    play(timing = {}) {
       const reduced = fx.reducedMotion
-      const dur = reduced ? 150 : ms
       if (!reduced) {
         opts.shockwave?.play()
       }
-      return new Promise<void>((resolve) => {
-        const t0 = performance.now()
-        const step = (): void => {
-          const t = Math.min(1, (performance.now() - t0) / Math.max(dur, 1))
-          handle.progress = reduced ? t : ease(t)
-          if (t < 1) {
-            requestAnimationFrame(step)
-          } else {
+      const run = tweenNumber(
+        0,
+        1,
+        (v) => {
+          handle.progress = v
+        },
+        reduced
+          ? { duration: 0.15, ease: LINEAR }
+          : { duration: 0.7, ease: LINEAR, ...timing }
+      )
+      return run.done.then(
+        () =>
+          new Promise<void>((resolve) => {
             requestAnimationFrame(() => {
               handle.end()
               resolve()
             })
-          }
-        }
-        requestAnimationFrame(step)
-      })
+          })
+      )
     },
     end() {
       p.held = 0

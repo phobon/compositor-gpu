@@ -205,3 +205,61 @@ export class Animator {
     return true
   }
 }
+
+/** A running tween of one number (tweenNumber). */
+export interface NumberTween {
+  /** Resolves when it lands, or when stop() ends it. */
+  readonly done: Promise<void>
+  stop(): void
+}
+
+/**
+ * Tween one number from `from` to `to` on animation frames with `timing`
+ * (seconds; `ease` a cubic-bezier or a spring, the config triggers'
+ * vocabulary), writing each value with `set`. With `reduced` it writes
+ * `to` at once. What every preset's `play()` runs on.
+ */
+export function tweenNumber(
+  from: number,
+  to: number,
+  set: (v: number) => void,
+  timing: Timing = {},
+  reduced = false
+): NumberTween {
+  if (reduced) {
+    set(to)
+    return { done: Promise.resolve(), stop() {} }
+  }
+  let raf = 0
+  let finish: () => void = () => {}
+  const done = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const animator = new Animator((_, v) => set(v[0] ?? to))
+  animator.to(
+    { v: [to] },
+    () => [from],
+    timing,
+    performance.now(),
+    () => {
+      cancelAnimationFrame(raf)
+      finish()
+    }
+  )
+  const tick = (now: number): void => {
+    if (animator.step(now)) {
+      raf = requestAnimationFrame(tick)
+    }
+  }
+  if (animator.running) {
+    raf = requestAnimationFrame(tick)
+  }
+  return {
+    done,
+    stop() {
+      cancelAnimationFrame(raf)
+      animator.stop()
+      finish()
+    }
+  }
+}

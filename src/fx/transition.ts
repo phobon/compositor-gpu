@@ -21,7 +21,7 @@ import { FX_PREV_AT, FX_PREV_BYTES } from './shader'
 export interface TransitionOptions<S extends ParamSchema = ParamSchema>
   extends Omit<
     PassOptions<S>,
-    'region' | 'image' | 'enabled' | 'downsample' | 'radius'
+    'target' | 'region' | 'image' | 'enabled' | 'downsample' | 'radius'
   > {
   /** ms settled() waits for the incoming mirror before giving up and
    * releasing the hold anyway. Default 1500 (as the replace-mode

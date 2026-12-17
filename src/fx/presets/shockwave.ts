@@ -1,60 +1,81 @@
+import { applyOptions, presetDef } from '../define'
 import type { Effects, Pass } from '../effects'
+import type { ParamValues } from '../params'
 import type { Target } from '../target'
 
-// A shockwave over the visible viewport: a bulge at `origin` that becomes
-// a ring travelling outward at `speed` CSS px/s, fading (`decay`, s) and
-// gone after `life` s. Where the ring passes it magnifies by up to
-// `bulge` (a gaussian `width` CSS px across), and carries a zoom blur
-// (`zoom`, `taps` samples), a radial red/blue split growing with distance
-// from the origin (`split`) and a fixed-width fringe (`fringe`, CSS px).
-// The morph's look (docs/EFFECTS.md, Morph), usable on its own.
+// Shockwave: a wave that bursts out from a point and passes over the page.
 //
-// play() starts a wave from an element's centre, a page point, or the
-// middle of the viewport, and switches the pass off after `life`. The
-// wave's age is `fx.elapsed`, so enabling the pass directly (as the
-// harness does, with the clock pinned) shows the wave at that age and
-// leaves it on. Under reduced motion play() does nothing.
+// A fullscreen pass. It starts as a bulge at `origin` and becomes a ring
+// whose front travels outward at `speed` CSS px/s. Its strength:
+//
+//   strength = exp(−age / decay) × (ramp in over 80 ms) × (ramp out over
+//              the last fifth of `life`)
+//
+// and it's gone after `life` s. The ring itself is a gaussian `width` CSS
+// px across around the front. Where it passes, the page:
+//
+// - magnifies toward the origin by up to `bulge`;
+// - gets a zoom blur `zoom` × the distance from the origin long, taken in
+//   `taps` samples (fewer where the ring is faint);
+// - splits red and blue apart radially by `split` × the distance, plus a
+//   fixed `fringe` px.
+//
+// Pixels off the ring copy through. This is the morph's look
+// (docs/EFFECTS.md, Morph), usable on its own.
+//
+// play() starts a wave and switches the pass off after `life`. The wave's
+// age is `fx.elapsed` (time since the pass was enabled), so enabling the
+// pass directly (as the test harness does, with the clock pinned) shows
+// the wave at that age and leaves it on. Under reduced motion play() does
+// nothing.
 
 const FRAGMENT = /* wgsl */ `
-fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) -> vec4f {
+fn effect(uv : vec2f) -> vec4f {
   let age = fx.elapsed;
   let life = max(params.life, 1e-3);
   if (age >= life) {
     return sample(uv);
   }
-  // Eases in over 80 ms, fades by decay, and out over the last fifth.
-  let s = exp(-age / max(params.decay, 0.01)) * min(1.0, age / 0.08) *
-    (1.0 - max(0.0, (age - life * 0.8) / (life * 0.2)));
-  let css = fx.viewport / fx.dpr;
-  let c = page_to_uv(params.origin) * css;
-  let d = uv * css - c;
-  let r = length(d);
+  let rampIn = min(1.0, age / 0.08);
+  let rampOut = 1.0 - max(0.0, (age - life * 0.8) / (life * 0.2));
+  let strength = exp(-age / max(params.decay, 0.01)) * rampIn * rampOut;
+
+  // Everything below in CSS px within the viewport.
+  let origin = page_to_uv(params.origin) * fx.viewport;
+  let fromOrigin = uv * fx.viewport - origin;
+  let distance = length(fromOrigin);
+
   // The ring: a gaussian around the front (at the origin when it starts).
-  let x = (r - age * params.speed) / max(params.width, 1.0);
-  let g = exp(-x * x);
-  if (s <= 0.0 || g < 0.004) {
+  let fromFront = (distance - age * params.speed) / max(params.width, 1.0);
+  let ringShape = exp(-fromFront * fromFront);
+  if (strength <= 0.0 || ringShape < 0.004) {
     return sample(uv);
   }
-  let ring = s * g;
-  let q = c + d * (1.0 - params.bulge * ring);
+  let ring = strength * ringShape;
+
+  // Magnified position, and how far the zoom blur and split reach here.
+  let magnified = origin + fromOrigin * (1.0 - params.bulge * ring);
   let zoom = params.zoom * ring;
   let split = params.split * ring;
-  let dir = select(vec2f(0.0), d / max(r, 1e-3), r > 1e-3);
-  let fr = dir * params.fringe * ring;
-  // Fewer taps where the ring is faint.
-  let n = max(u32(ceil(params.taps * g)), 1u);
-  var acc = vec4f(0.0);
-  for (var j = 0u; j < n; j++) {
-    var k = 0.0;
-    if (n > 1u) {
-      k = (f32(j) / f32(n - 1u) - 0.5) * zoom;
+  let outward = select(vec2f(0.0), fromOrigin / max(distance, 1e-3), distance > 1e-3);
+  let fringe = outward * params.fringe * ring;
+
+  // Zoom blur: average taps reads spread along the line to the origin,
+  // each with the colour split (fewer taps where the ring is faint).
+  let taps = max(u32(ceil(params.taps * ringShape)), 1u);
+  var sum = vec4f(0.0);
+  for (var j = 0u; j < taps; j++) {
+    var along = 0.0;                                  // -zoom/2 .. zoom/2
+    if (taps > 1u) {
+      along = (f32(j) / f32(taps - 1u) - 0.5) * zoom;
     }
-    let cr = sample((c + (q - c) * (1.0 + k + split) + fr) / css);
-    let cg = sample((c + (q - c) * (1.0 + k)) / css);
-    let cb = sample((c + (q - c) * (1.0 + k - split) - fr) / css);
-    acc += vec4f(cr.r, cg.g, cb.b, max(max(cr.a, cg.a), cb.a));
+    let toMagnified = magnified - origin;
+    let red = sample((origin + toMagnified * (1.0 + along + split) + fringe) / fx.viewport);
+    let green = sample((origin + toMagnified * (1.0 + along)) / fx.viewport);
+    let blue = sample((origin + toMagnified * (1.0 + along - split) - fringe) / fx.viewport);
+    sum += vec4f(red.r, green.g, blue.b, max(max(red.a, green.a), blue.a));
   }
-  return acc / f32(n);
+  return sum / f32(taps);
 }
 `
 
@@ -97,24 +118,32 @@ export interface ShockwaveOptions {
   name?: string
 }
 
+/** Where a wave starts: an element's (or target's) centre, a pointer
+ * or mouse event's position, or a point in viewport CSS px. */
+export type WaveOrigin =
+  | Element
+  | Target
+  | MouseEvent
+  | readonly [number, number]
+
 export interface Shockwave {
+  readonly params: ParamValues<ShockwaveSchema>
+  readonly schema: ShockwaveSchema
   readonly pass: Pass<ShockwaveSchema>
+  /** The pass (play() switches it on and off). */
+  enabled: boolean
   /**
-   * Start a wave now from `at`: an element's or target's centre, a page
-   * (document) point in CSS px, or (absent) the middle of the viewport.
-   * A wave already running restarts. Nothing under reduced motion.
+   * Start a wave now from `at` (default: the middle of the viewport). A
+   * wave already running restarts. Nothing under reduced motion.
    */
-  play(at?: Element | Target | [number, number]): void
+  play(opts?: { at?: WaveOrigin }): void
   destroy(): void
 }
 
 const isTarget = (v: unknown): v is Target =>
   typeof v === 'object' && v !== null && 'rect' in v && 'found' in v
 
-export function shockwave(
-  fx: Effects,
-  opts: ShockwaveOptions = {}
-): Shockwave {
+export function shockwave(fx: Effects, opts: ShockwaveOptions = {}): Shockwave {
   const pass = fx.pass({
     name: opts.name ?? 'shockwave',
     fragment: FRAGMENT,
@@ -125,7 +154,7 @@ export function shockwave(
     enabled: opts.enabled ?? false
   })
   const p = pass.params
-  for (const k of [
+  applyOptions(p, opts, [
     'speed',
     'life',
     'decay',
@@ -135,38 +164,48 @@ export function shockwave(
     'split',
     'fringe',
     'taps'
-  ] as const) {
-    const v = opts[k]
-    if (v !== undefined) {
-      p[k] = v
-    }
-  }
+  ])
   let timer: ReturnType<typeof setTimeout> | undefined
-  const originOf = (
-    at: Element | Target | [number, number] | undefined
-  ): [number, number] => {
+
+  /** `at` as a page point, CSS px (the shader's `origin`). */
+  const originOf = (at: WaveOrigin | undefined): [number, number] => {
+    const scroll: [number, number] = [window.scrollX, window.scrollY]
+    if (at instanceof MouseEvent) {
+      return [at.clientX + scroll[0], at.clientY + scroll[1]]
+    }
     if (Array.isArray(at)) {
-      return at
+      return [(at[0] ?? 0) + scroll[0], (at[1] ?? 0) + scroll[1]]
     }
     if (at) {
       // A target's rect is the mirror's (no layout read); an element
       // goes through its target.
-      const t = isTarget(at) ? at : fx.target(at)
+      const t = isTarget(at) ? at : fx.target(at as Element)
       if (t.found) {
         const r = t.rect
-        const vx = t.space === 'viewport' ? window.scrollX : 0
-        const vy = t.space === 'viewport' ? window.scrollY : 0
-        return [r.x + r.width / 2 + vx, r.y + r.height / 2 + vy]
+        const fixed = t.space === 'viewport'
+        return [
+          r.x + r.width / 2 + (fixed ? scroll[0] : 0),
+          r.y + r.height / 2 + (fixed ? scroll[1] : 0)
+        ]
       }
     }
     return [
-      window.scrollX + window.innerWidth / 2,
-      window.scrollY + window.innerHeight / 2
+      scroll[0] + window.innerWidth / 2,
+      scroll[1] + window.innerHeight / 2
     ]
   }
+
   return {
+    params: p,
+    schema,
     pass,
-    play(at) {
+    get enabled() {
+      return pass.enabled
+    },
+    set enabled(v: boolean) {
+      pass.enabled = v
+    },
+    play({ at } = {}) {
       if (fx.reducedMotion) {
         return
       }
@@ -188,3 +227,37 @@ export function shockwave(
     }
   }
 }
+
+/** For the config: `play` triggers start a wave from the element or
+ * the page point (CSS px) they report. */
+export const shockwaveDef = presetDef(
+  {
+    id: 'shockwave',
+    label: 'Shockwave',
+    scopes: ['page'],
+    schema,
+    impulse: true
+  },
+  (fx: Effects) => {
+    const wave = shockwave(fx)
+    return {
+      params: wave.params,
+      get enabled() {
+        return wave.enabled
+      },
+      set enabled(v: boolean) {
+        wave.enabled = v
+      },
+      play: (at) =>
+        wave.play({
+          at:
+            at === null
+              ? undefined
+              : 'nodeType' in at
+                ? at
+                : [at[0] - window.scrollX, at[1] - window.scrollY]
+        }),
+      destroy: () => wave.destroy()
+    }
+  }
+)

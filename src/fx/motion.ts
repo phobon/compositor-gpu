@@ -1,6 +1,7 @@
 import { type Composer, type Contribution, identity } from './compose'
 import type { ParamDef } from './params'
 import type { Target } from './target'
+import { type Ease, type NumberTween, type Timing, tweenNumber } from './tween'
 
 // Motions: an element's layer transform moving from `from` to `to` as
 // `progress` goes 0 -> 1 (docs/EFFECTS.md, Authoring). Timing is the
@@ -43,12 +44,16 @@ export interface MotionOptions {
   enabled?: boolean
 }
 
-export interface PlayOptions {
+/** Timing for play() / reverse(): seconds, and the config triggers'
+ * ease (a cubic-bezier, or `{ spring }`). */
+export interface PlayOptions extends Timing {
   /** Seconds for a full 0 -> 1 run (scaled by the distance left).
    * Default 0.6. */
   duration?: number
   /** Seconds. Default 0. */
   delay?: number
+  /** Default linear: the motion's own `ease` shapes progress. */
+  ease?: Ease
 }
 
 /** Tunable values, as dotted paths (`from.scale`, `ease`). */
@@ -178,8 +183,7 @@ export function createMotion(
   c.v.originY = opts.originY ?? 0.5
   let progress = opts.progress ?? 0
   let destroyed = false
-  let raf = 0
-  let settle: (() => void) | null = null
+  let running: NumberTween | null = null
 
   const evaluate = (): void => {
     if (destroyed) {
@@ -238,45 +242,35 @@ export function createMotion(
   schema.ease = { type: 'vec4', default: [...params.ease], min: 0, max: 1 }
 
   const stop = (): void => {
-    if (raf) {
-      cancelAnimationFrame(raf)
-      raf = 0
-    }
-    const s = settle
-    settle = null
-    s?.()
+    const t = running
+    running = null
+    t?.stop()
   }
   const tween = (goal: number, o: PlayOptions = {}): Promise<void> => {
     stop()
     if (destroyed) {
       return Promise.resolve()
     }
-    if (reduced()) {
-      handle.progress = goal
-      return Promise.resolve()
-    }
-    const duration = Math.max(0, o.duration ?? 0.6) * 1000
-    const delay = Math.max(0, o.delay ?? 0) * 1000
-    const start = progress
-    const span = Math.abs(goal - start) * duration
-    return new Promise((resolve) => {
-      settle = resolve
-      let t0 = -1
-      const step = (now: number): void => {
-        if (t0 < 0) {
-          t0 = now + delay
-        }
-        const t = span > 0 ? Math.min(1, Math.max(0, (now - t0) / span)) : 1
-        handle.progress = start + (goal - start) * t
-        if (t < 1) {
-          raf = requestAnimationFrame(step)
-        } else {
-          raf = 0
-          settle = null
-          resolve()
-        }
+    // A full 0 -> 1 run takes `duration`; a shorter one, its share.
+    const span = Math.abs(goal - progress)
+    const t = tweenNumber(
+      progress,
+      goal,
+      (v) => {
+        handle.progress = v
+      },
+      {
+        duration: Math.max(0, o.duration ?? 0.6) * span,
+        delay: o.delay,
+        ease: o.ease ?? LINEAR
+      },
+      reduced()
+    )
+    running = t
+    return t.done.then(() => {
+      if (running === t) {
+        running = null
       }
-      raf = requestAnimationFrame(step)
     })
   }
 

@@ -25,7 +25,7 @@ compositor.start()
 await compositor.ready
 const fx = createEffects(compositor)
 const wave = shockwave(fx)
-const m = morph(fx, word, { pieces: Number(q.get('pieces') ?? 16) })
+const m = morph(fx, { target: word, pieces: Number(q.get('pieces') ?? 16) })
 const waveBox = document.getElementById('wave') as HTMLInputElement
 
 let at = 0
@@ -40,9 +40,9 @@ const next = async (): Promise<void> => {
   word.innerHTML = STRINGS[at] ?? ''
   await m.settled()
   if (waveBox.checked) {
-    wave.play(word)
+    wave.play({ at: word })
   }
-  await m.play(Number(q.get('ms') ?? 1100))
+  await m.play({ duration: Number(q.get('ms') ?? 1100) / 1000 })
   busy = false
 }
 
@@ -61,9 +61,9 @@ const assembleNow = async (): Promise<void> => {
   await m.capture()
   m.assemble()
   if (waveBox.checked) {
-    wave.play(word)
+    wave.play({ at: word })
   }
-  await m.play(ms)
+  await m.play({ duration: ms / 1000 })
   busy = false
 }
 const scatterNow = async (): Promise<void> => {
@@ -73,10 +73,10 @@ const scatterNow = async (): Promise<void> => {
   busy = true
   await m.capture()
   m.scatter()
-  await m.play(ms, undefined, true)
+  await m.play({ duration: ms / 1000, keep: true })
   await new Promise((r) => setTimeout(r, 500))
   m.assemble()
-  await m.play(ms)
+  await m.play({ duration: ms / 1000 })
   busy = false
 }
 document.getElementById('assemble')?.addEventListener('click', () => {
@@ -136,9 +136,9 @@ window.__morph = {
       }
     }
     if (kind === 'text-wave') {
-      wave.play(word)
+      wave.play({ at: word })
     }
-    await m.play(playMs)
+    await m.play({ duration: playMs / 1000 })
     return { captureMs, start, end: performance.now() }
   }
 }

@@ -72,7 +72,10 @@ test('the loader builds the struct from the layer data', () => {
   const load = quadLoader(QuadItem)
   assert.equal(quadLoader(QuadItem), load)
   const use = tgpu
-    .fn([d.u32], d.vec4f)('(i) { return L(i).color; }')
+    .fn(
+      [d.u32],
+      d.vec4f
+    )('(i) { return L(i).color; }')
     .$uses({ L: load })
   const wgsl = tgpu.resolve({
     template: 'fn go(i : u32) -> vec4f { return use_it(i); }',
@@ -95,7 +98,7 @@ test('default hooks need corners', () => {
 test('set() and clear() write the layer and mark it', () => {
   const marks: [number, number][] = []
   let data = new Float32Array(0)
-  const q = createQuads({ name: 't', count: 2 }, (o) => {
+  const makeLayer = (o: { count: number; stride: number }) => {
     data = new Float32Array(o.count * o.stride)
     return {
       get data() {
@@ -108,7 +111,11 @@ test('set() and clear() write the layer and mark it', () => {
       },
       destroy() {}
     } as never
-  })
+  }
+  const q = createQuads(
+    { name: 't', count: 2 },
+    { makeLayer: makeLayer as never, follow: () => ({}) as never }
+  )
   q.set(1, { color: [1, 1, 1, 1] })
   q.set(5, { color: [1, 1, 1, 1] })
   assert.deepEqual(marks, [[1, 1]])

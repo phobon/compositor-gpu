@@ -51,7 +51,11 @@ import {
   PointerTracker
 } from './pointer'
 import {
+  createItemLayer,
   createQuads,
+  type ItemLayer,
+  type ItemLayerDeps,
+  type ItemLayerOptions,
   type QuadItem,
   type QuadSchema,
   type Quads,
@@ -67,7 +71,7 @@ import {
   type Fragment,
   FX_IMAGE_AT,
   FX_IMAGE_BYTES,
-  readsTime,
+  fragmentsReadTime,
   stageSource
 } from './shader'
 import { createTarget, type Target, targetRuns } from './target'
@@ -102,12 +106,22 @@ import {
   transitionHandle
 } from './transition'
 
+/** A pass's element: `target`, or `region` (its older name). */
+function regionOf(
+  opts: { target?: Target | Element; region?: Target | Element },
+  resolve: (t: Target | Element) => Target
+): Target | null {
+  const el = opts.target ?? opts.region
+  return el ? resolve(el) : null
+}
+
 export interface PassOptions<S extends ParamSchema = ParamSchema> {
   /** Labels pipelines and shader errors. */
   name: string
-  /** WGSL defining `fn effect(uv, src, smp) -> vec4f`, a `tgpu.fn` of
-   * that signature, or an array of them: each runs as its own stage, in
-   * order, on the previous stage's output, sharing `params`. */
+  /** WGSL defining `fn effect(uv : vec2f) -> vec4f` (or the older
+   * `effect(uv, src, smp)`), a `tgpu.fn` of either signature, or an array
+   * of them: each runs as its own stage, in order, on the previous
+   * stage's output, sharing `params`. */
   fragment: Fragment | readonly Fragment[]
   params?: S
   /** CSS px the fragment samples beyond the viewport (a blur's reach), or
@@ -138,6 +152,8 @@ export interface PassOptions<S extends ParamSchema = ParamSchema> {
   /** Apply to this element only (a region pass): while enabled its
    * subtree renders to its own texture and the pass composites it, `uv`
    * spanning the element's border box. Not part of the fullscreen chain. */
+  target?: Target | Element
+  /** The same as `target` (its older name). */
   region?: Target | Element
   /** Sample this element's image record in the fragment: `image(uv)`,
    * `image_level(uv, lod)` (premultiplied), `image_size()`. */
@@ -192,8 +208,16 @@ export interface Effects {
   /** A fullscreen pass that blends a held snapshot of the outgoing page
    * (`prev(uv)`) with the incoming one (see TransitionOptions). */
   transition<S extends ParamSchema>(opts: TransitionOptions<S>): Transition<S>
-  /** Instanced quads drawn in paint order (see LayerOptions). */
+  /** Instanced quads drawn in paint order. With `stride`, the instances
+   * are raw floats (see LayerOptions); otherwise a struct (`item`,
+   * default QuadItem: four corners and a colour) written with `set()`,
+   * optionally rebuilt from an element's frame (`follow`, `build`; see
+   * ItemLayerOptions). */
   layer<S extends ParamSchema>(opts: LayerOptions<S>): Layer<S>
+  layer<
+    Q extends QuadSchema = typeof QuadItem,
+    S extends ParamSchema = ParamSchema
+  >(opts: ItemLayerOptions<Q, S>): ItemLayer<Q, S>
   /** A Layer whose quads are a TypeGPU struct, written with `set()`;
    * with a `corners` field it draws solid quads with no shader (see
    * QuadsOptions). */
@@ -336,7 +360,9 @@ const TEX_BASE = 5
 /** `continuous` unless given: whether a stage reads the clock. */
 const passContinuous = <S extends ParamSchema>(opts: PassOptions<S>): boolean =>
   opts.continuous ??
-  readsTime(...(Array.isArray(opts.fragment) ? opts.fragment : [opts.fragment]))
+  fragmentsReadTime(
+    Array.isArray(opts.fragment) ? opts.fragment : [opts.fragment]
+  )
 
 /** A Pass object over `s` (shared by the inert and GPU paths). */
 function passHandle<S extends ParamSchema>(
@@ -431,6 +457,14 @@ const inertComposer = createComposer(null)
 function inertEffects(): Effects {
   const pointer = emptyPointer()
   const cache = new WeakMap<Element, Target>()
+  const inertItemDeps: ItemLayerDeps = {
+    makeLayer: (o) => inertLayer(o),
+    follow: (el) => ({
+      target: targetOf(el, cache, null),
+      refresh() {},
+      destroy() {}
+    })
+  }
   const reduced = createReducedMotion()
   return {
     active: false,
@@ -442,8 +476,14 @@ function inertEffects(): Effects {
       reduced.override = on
     },
     onReducedMotion: (cb) => reduced.subscribe(cb),
-    layer: (opts) => inertLayer(opts),
-    quads: (opts) => createQuads(opts, (o) => inertLayer(o)),
+    layer: ((opts: LayerOptions | ItemLayerOptions) =>
+      'stride' in opts
+        ? inertLayer(opts as LayerOptions)
+        : createItemLayer(
+            opts as ItemLayerOptions,
+            inertItemDeps
+          )) as Effects['layer'],
+    quads: (opts) => createQuads(opts, inertItemDeps),
     follow: (el) => ({
       target: targetOf(el, cache, null),
       refresh() {},
@@ -478,7 +518,7 @@ function inertEffects(): Effects {
         }),
         paramsBuf: null,
         stages: [],
-        region: opts.region ? targetOf(opts.region, cache, null) : null,
+        region: regionOf(opts, (t) => targetOf(t, cache, null)),
         ping: [],
         image: null,
         sdf: null,
@@ -919,12 +959,14 @@ function buildEffects(compositor: Compositor): Effects {
     const v = frame.viewport
     d[EFFECT_AT.time] = clock.time()
     d[EFFECT_AT.elapsed] = p.life.elapsed(clock)
-    d[EFFECT_AT.viewport] = v.width
-    d[EFFECT_AT.viewport + 1] = v.height
+    d[EFFECT_AT.viewport] = v.width / frame.dpr
+    d[EFFECT_AT.viewport + 1] = v.height / frame.dpr
+    d[EFFECT_AT.size_px] = v.width
+    d[EFFECT_AT.size_px + 1] = v.height
     d[EFFECT_AT.texel] = 1 / Math.max(1, v.width)
     d[EFFECT_AT.texel + 1] = 1 / Math.max(1, v.height)
-    d[EFFECT_AT.scroll] = frame.ctx.scrollX
-    d[EFFECT_AT.scroll + 1] = frame.ctx.scrollY
+    d[EFFECT_AT.page_origin] = frame.ctx.scrollX
+    d[EFFECT_AT.page_origin + 1] = frame.ctx.scrollY
     d[EFFECT_AT.dpr] = frame.dpr
     d[EFFECT_AT.scale] = scale
     d[EFFECT_AT.origin] = v.x
@@ -937,8 +979,8 @@ function buildEffects(compositor: Compositor): Effects {
     d[EFFECT_AT.dst_origin + 1] = dst.y
     d[EFFECT_AT.src_texel] = 1 / src.texW
     d[EFFECT_AT.src_texel + 1] = 1 / src.texH
-    d[EFFECT_AT.page_scroll] = frame.ctx.scrollX
-    d[EFFECT_AT.page_scroll + 1] = frame.ctx.scrollY
+    d[EFFECT_AT.scroll] = frame.ctx.scrollX
+    d[EFFECT_AT.scroll + 1] = frame.ctx.scrollY
     d[EFFECT_AT.alpha] = 1
     d[EFFECT_AT.src_scale] = src.scale
     device.queue.writeBuffer(stage.effect, 0, d)
@@ -1387,12 +1429,14 @@ function buildEffects(compositor: Compositor): Effects {
     const d = effectData
     d[EFFECT_AT.time] = clock.time()
     d[EFFECT_AT.elapsed] = p.life.elapsed(clock)
-    d[EFFECT_AT.viewport] = bw
-    d[EFFECT_AT.viewport + 1] = bh
+    d[EFFECT_AT.viewport] = bw / s
+    d[EFFECT_AT.viewport + 1] = bh / s
+    d[EFFECT_AT.size_px] = bw
+    d[EFFECT_AT.size_px + 1] = bh
     d[EFFECT_AT.texel] = 1 / Math.max(1, bw)
     d[EFFECT_AT.texel + 1] = 1 / Math.max(1, bh)
-    d[EFFECT_AT.scroll] = docX
-    d[EFFECT_AT.scroll + 1] = docY
+    d[EFFECT_AT.page_origin] = docX
+    d[EFFECT_AT.page_origin + 1] = docY
     d[EFFECT_AT.dpr] = s
     d[EFFECT_AT.scale] = scale
     d[EFFECT_AT.origin] = bx
@@ -1405,8 +1449,8 @@ function buildEffects(compositor: Compositor): Effects {
     d[EFFECT_AT.dst_origin + 1] = dst.y
     d[EFFECT_AT.src_texel] = 1 / src.texW
     d[EFFECT_AT.src_texel + 1] = 1 / src.texH
-    d[EFFECT_AT.page_scroll] = f.ctx.scrollX
-    d[EFFECT_AT.page_scroll + 1] = f.ctx.scrollY
+    d[EFFECT_AT.scroll] = f.ctx.scrollX
+    d[EFFECT_AT.scroll + 1] = f.ctx.scrollY
     d[EFFECT_AT.alpha] = alpha
     d[EFFECT_AT.src_scale] = src.scale
     device.queue.writeBuffer(stage.effect, 0, d)
@@ -1531,6 +1575,51 @@ function buildEffects(compositor: Compositor): Effects {
     wake: () => graph.requestFrame()
   }
 
+  /** A Layer over raw floats (LayerOptions.stride). */
+  const rawLayer = <S extends ParamSchema>(opts: LayerOptions<S>): Layer<S> => {
+    if (destroyed) {
+      return inertLayer(opts)
+    }
+    const s = createLayer(opts, layerDeps, (st) => {
+      const i = layers.indexOf(st)
+      if (i !== -1) {
+        layers.splice(i, 1)
+      }
+      graph.requestFrame()
+    })
+    layers.push(s)
+    return s.handle as unknown as Layer<S>
+  }
+
+  /** fx.follow. */
+  const follow = (
+    el: Target | Element,
+    cb: (f: FollowFrame) => void,
+    opts: FollowOptions = {}
+  ): Follow => {
+    const target = targetOf(el, targetCache, graph)
+    if (destroyed) {
+      return { target, refresh() {}, destroy() {} }
+    }
+    const s = createFollow(target, cb, opts, {
+      askDepth: (on) => graph.depth(target.el, on),
+      wake: () => graph.requestFrame(),
+      remove: (st) => {
+        const i = follows.indexOf(st)
+        if (i !== -1) {
+          follows.splice(i, 1)
+        }
+      }
+    })
+    follows.push(s)
+    return s.handle
+  }
+
+  const itemDeps: ItemLayerDeps = {
+    makeLayer: (o) => rawLayer(o),
+    follow
+  }
+
   const fx: Effects = {
     active: true,
     get pointer() {
@@ -1560,7 +1649,7 @@ function buildEffects(compositor: Compositor): Effects {
         life,
         paramsBuf: null,
         stages: [],
-        region: opts.region ? targetOf(opts.region, targetCache, graph) : null,
+        region: regionOf(opts, (t) => targetOf(t, targetCache, graph)),
         ping: [],
         image: null,
         sdf: null,
@@ -1691,40 +1780,18 @@ function buildEffects(compositor: Compositor): Effects {
         }
       })
     },
-    layer<S extends ParamSchema>(opts: LayerOptions<S>): Layer<S> {
-      if (destroyed) {
-        return inertLayer(opts)
-      }
-      const s = createLayer(opts, layerDeps, (st) => {
-        const i = layers.indexOf(st)
-        if (i !== -1) {
-          layers.splice(i, 1)
-        }
-        graph.requestFrame()
-      })
-      layers.push(s)
-      return s.handle as unknown as Layer<S>
-    },
+    layer: ((opts: LayerOptions | ItemLayerOptions) =>
+      'stride' in opts
+        ? rawLayer(opts as LayerOptions)
+        : createItemLayer(
+            opts as ItemLayerOptions,
+            itemDeps
+          )) as Effects['layer'],
     quads(opts) {
-      return createQuads(opts, (o) => fx.layer(o))
+      return createQuads(opts, itemDeps)
     },
     follow(el, cb, opts = {}) {
-      const target = targetOf(el, targetCache, graph)
-      if (destroyed) {
-        return { target, refresh() {}, destroy() {} }
-      }
-      const s = createFollow(target, cb, opts, {
-        askDepth: (on) => graph.depth(target.el, on),
-        wake: () => graph.requestFrame(),
-        remove: (st) => {
-          const i = follows.indexOf(st)
-          if (i !== -1) {
-            follows.splice(i, 1)
-          }
-        }
-      })
-      follows.push(s)
-      return s.handle
+      return follow(el, cb, opts)
     },
     material<S extends ParamSchema>(opts: MaterialOptions<S>): Material<S> {
       const target = targetOf(opts.target, targetCache, graph)

@@ -31,9 +31,9 @@ const warp = fx.pass({
     speed: { type: 'f32', default: vr ? 0 : 0.04, min: 0, max: 1 }
   },
   fragment: /* wgsl */ `
-    fn effect(uv : vec2f, src : texture_2d<f32>, smp : sampler) -> vec4f {
+    fn effect(uv : vec2f) -> vec4f {
       // The tile repeats every 256 CSS px (fract), drifting slowly.
-      let px = uv * fx.viewport / fx.dpr;
+      let px = uv * fx.viewport;
       let t = fract(px / 256.0 + vec2f(fx.time * params.speed));
       let n = tex_noise(t).xy * 2.0 - 1.0;
       return sample(uv - n * params.strength * fx.dpr * fx.texel);

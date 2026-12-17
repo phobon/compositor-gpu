@@ -15,7 +15,10 @@ import {
   share
 } from '../morph_segments'
 import type { Target } from '../target'
+import { type Timing, tweenNumber } from '../tween'
 import type { Shockwave } from './shockwave'
+
+const LINEAR: [number, number, number, number] = [0, 0, 1, 1]
 
 // Text that morphs into its next value (M5d, first slice: in place;
 // docs/EFFECTS.md, Morph). capture() copies the element's Slug glyphs as
@@ -360,6 +363,8 @@ interface Solo {
 }
 
 export interface MorphOptions {
+  /** The element whose text morphs. */
+  target: Element | Target
   /** Segments per string for the changed graphemes. Default 16. */
   pieces?: number
   spread?: number
@@ -408,16 +413,12 @@ export interface Morph {
   scatter(opts?: PoseOptions): void
   /** 0 = the old text, 1 = the new text. */
   progress: number
-  /** Tween progress 0 -> 1 over `ms` (default 1100) with `ease` (default
+  /** Tween progress 0 -> 1 (`duration` default 1.1 s, `ease` default
    * linear: the pieces ease themselves), playing the shockwave if one
-   * was given, then end(). Under reduced motion: a 150 ms cross-fade. */
-  play(
-    ms?: number,
-    ease?: (t: number) => number,
-    /** True: stay at progress 1 instead of end() (a scatter that keeps
-     * the text gone). */
-    keep?: boolean
-  ): Promise<void>
+   * was given, then end(). `keep`: stay at progress 1 instead (a scatter
+   * that keeps the text gone). Under reduced motion: a 0.15 s
+   * cross-fade. */
+  play(opts?: Timing & { keep?: boolean }): Promise<void>
   /** Back to the live text; frees the copies. */
   end(): void
   destroy(): void
@@ -489,11 +490,8 @@ const pointOf = (
   fr.o[1] + u * fr.ax[1] + v * fr.ay[1]
 ]
 
-export function morph(
-  fx: Effects,
-  el: Element | Target,
-  opts: MorphOptions = {}
-): Morph {
+export function morph(fx: Effects, opts: MorphOptions): Morph {
+  const el = opts.target
   const own = el instanceof Element ? fx.target(el) : el
   /** The element whose text is copied now (capture(el) changes it). */
   let target = own
@@ -965,34 +963,31 @@ export function morph(
       const rows = build(a, b)
       upload(rows, pendingTable)
     },
-    play(ms = 1100, ease = (t) => t, keep = false) {
+    play({ keep = false, ...timing } = {}) {
       const reduced = fx.reducedMotion
-      const dur = reduced ? 150 : ms
       if (!reduced) {
-        opts.shockwave?.play(target)
+        opts.shockwave?.play({ at: target })
       }
-      return new Promise<void>((resolve) => {
-        const t0 = performance.now()
-        const step = (): void => {
-          const t = Math.min(1, (performance.now() - t0) / Math.max(dur, 1))
-          handle.progress = reduced ? t : ease(t)
-          if (t < 1) {
-            requestAnimationFrame(step)
-          } else {
-            // Two frames at rest (Slug, not the outlines), then hand
-            // back to the live text.
-            void nextFrame()
-              .then(nextFrame)
-              .then(() => {
-                if (!keep) {
-                  handle.end()
-                }
-                resolve()
-              })
+      const run = tweenNumber(
+        0,
+        1,
+        (v) => {
+          handle.progress = v
+        },
+        reduced
+          ? { duration: 0.15, ease: LINEAR }
+          : { duration: 1.1, ease: LINEAR, ...timing }
+      )
+      // Two frames at rest (Slug, not the outlines), then hand back to the
+      // live text.
+      return run.done
+        .then(nextFrame)
+        .then(nextFrame)
+        .then(() => {
+          if (!keep) {
+            handle.end()
           }
-        }
-        requestAnimationFrame(step)
-      })
+        })
     },
     end() {
       layer.enabled = false

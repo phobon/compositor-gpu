@@ -117,13 +117,15 @@ id). The author updates the array (directly or by tween) and marks it
 dirty; the runtime uploads the used prefix. A `simulate` compute hook
 keeps particle state on the GPU (built in M3b).
 
-### Quads and Follow — geometry from an element's frame
+### Item layers and Follow — geometry from an element's frame
 
-Two helpers over Layers (contract: src/fx/README.md "Quads and Follow").
-`fx.quads({ schema })` describes each instance with a TypeGPU struct: the
-stride, the packing (`set(i, { corners, color })`) and a WGSL loader
-(`quadLoader(schema)`) come from it, and a struct with `corners` draws
-solid quads with default hooks. `fx.follow(el, cb)` calls back with the
+Two helpers over Layers (contract: src/fx/README.md "Item layers and
+Follow"). `fx.layer({ item })` describes each instance with a TypeGPU
+struct: the stride, the packing (`set(i, { corners, color })`) and a
+WGSL loader (`quadLoader(item)`) come from it, and a struct with
+`corners` draws solid quads with default hooks. With `follow: el` and
+`build(frame, layer)` the layer rebuilds itself from the element's
+frame (`fx.quads` is the same with `QuadItem`). `fx.follow(el, cb)` calls back with the
 element's frame whenever it changes, before layers upload: its box,
 affine and, with `depth`, its 3D linear chain, so `project(x, y, z)`
 places points off the element's plane (orthographic). The chain is read
@@ -261,7 +263,7 @@ config.
   ease, progress })`: an element's layer transform interpolated from
   `from` to `to` (default: at rest) by `progress`. A reveal is a motion
   played 0 -> 1; a scroll-linked scale is a motion scrubbed by scroll.
-  `play()`/`reverse()` run a basic built-in tween for manual use.
+  `play()`/`reverse()` run the config's tween (`Timing`) for manual use.
 - **Timing belongs to motion libraries.** GSAP and Motion are assumed
   alongside the compositor and set `progress` (or any params object).
   The library ships recipes for them (`src/fx/README.md`), not
@@ -309,7 +311,7 @@ change is noted.
   `capture()` (copy the keyed records, take the snapshot if unkeyed
   content will change) -> the page swaps the DOM -> `settled()` (the
   incoming mirror complete) -> the page tweens `progress` (GSAP, Motion)
-  or calls `play(ms, ease)` -> `end()`. Nothing morphs without a call.
+  or calls `play({ duration, ease })` -> `end()`. Nothing morphs without a call.
 - **Ghosts (Q2, Q17).** `capture()` copies each keyed element's records
   (boxes, glyph runs, image regions) as plain data, frozen in viewport
   space, and pins what they reference: Slug bands are exempt from the
@@ -740,4 +742,17 @@ Built 2026-10-10 for phobon.io; not in the original spec.
   "shared texture/buffer" binding was not built.
 - Not built: a page-space mode (a field that scrolls with the
   document), and click impulses (use `stroke()`).
+
+## Deviations (API review, 2026-12)
+
+docs/fx_api_review.md. Presets take `(fx, { target, ... })` and return
+handles with `params`, `schema`, `enabled` and `destroy`; each exports
+`<name>Def` for the registry, and `defineEffect` makes a site's own
+entry with the params block made by the library. `play()` takes a
+`Timing` in seconds everywhere. Pass fragments are `fn effect(uv)`.
+The pass `Effect` struct changed: `viewport` is CSS px (device px is
+`size_px`), `scroll` is the document scroll (it was `page_scroll`), and
+the region-or-viewport origin that `scroll` held is `page_origin`, so
+the names agree with layers and materials. Region passes take `target`
+(`region` still works).
 
