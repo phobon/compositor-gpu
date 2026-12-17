@@ -455,6 +455,25 @@ const targetText = (m: Match | undefined): string =>
 
 type Action = 'to' | 'rest' | 'play' | 'none'
 
+/** A rootMargin that moves only the bottom edge up ('0px 0px -40% 0px')
+ * as the line's distance from the top of the viewport, in %: 60. Null
+ * for any other margin. */
+export function lineOf(rootMargin: string | undefined): number | null {
+  if (rootMargin === undefined || rootMargin.trim() === '') {
+    return 100
+  }
+  const m = /^0(?:px)?\s+0(?:px)?\s+-?(\d+(?:\.\d+)?)%\s+0(?:px)?$/.exec(
+    rootMargin.trim()
+  )
+  return m ? 100 - Number(m[1]) : null
+}
+
+/** The rootMargin for a line `pct` % from the top (100: none). */
+export function marginOf(pct: number): string | undefined {
+  const p = Math.min(100, Math.max(0, pct))
+  return p >= 100 ? undefined : `0px 0px -${Number((100 - p).toFixed(2))}% 0px`
+}
+
 const actionOf = (t: TriggerConfig): Action =>
   t.play ? 'play' : t.to === 'rest' ? 'rest' : t.to ? 'to' : 'none'
 
@@ -479,6 +498,12 @@ const field = (label: string, ...ctl: HTMLElement[]): HTMLElement =>
     h('span', { class: 'flt', text: label }),
     h('div', { class: 'fc' }, ...ctl)
   )
+
+/** `el` with a hover explanation. */
+const titled = (el: HTMLElement, title: string): HTMLElement => {
+  el.title = title
+  return el
+}
 
 const numInput = (v: number, step: number, min?: number, max?: number) =>
   h('input', {
@@ -544,13 +569,41 @@ export function triggerRow(
   })
   const unit = (el: HTMLElement, u: string): HTMLElement =>
     h('span', { class: 'ig' }, el, h('span', { class: 'post', text: u }))
+  // enter / exit: where the element counts as in view. A line across the
+  // viewport its top crosses (a rootMargin on the bottom edge), or the
+  // margin itself when it's anything else; the share of the element
+  // that must show; and what an element already in view at load does.
+  const line0 = lineOf(t.rootMargin)
+  const line = numInput(line0 ?? 100, 5, 0, 100)
+  const margin = h('input', {
+    type: 'text',
+    class: 'input mono',
+    placeholder: '0px 0px -20% 0px',
+    spellcheck: 'false',
+    value: t.rootMargin ?? ''
+  })
+  const threshold = numInput(t.threshold ?? 0, 0.05, 0, 1)
+  const past = select(['land', 'play'], t.past ?? 'land', 'At load')
 
   const rows = {
     to: field('To', to),
     play: field('Play', play),
     dur: field('Duration', unit(dur, 's')),
     vd: field('Settle', unit(vd, 's')),
-    bounce: field('Bounce', bounce)
+    bounce: field('Bounce', bounce),
+    line: titled(
+      field('Line', unit(line, '%')),
+      'Where the element counts as in view: its top crosses a line this far down the viewport (100%: as soon as it shows)'
+    ),
+    margin: field('Margin', margin),
+    threshold: titled(
+      field('Threshold', threshold),
+      'The share of the element that must show (0..1). An element taller than the viewport can never show all of it: use Line instead'
+    ),
+    past: titled(
+      field('At load', past),
+      'An element already in view (or scrolled past) when the page loads: land at the end without animating, or play'
+    )
   }
   const sync = (): void => {
     const a = action.value as Action
@@ -560,6 +613,11 @@ export function triggerRow(
     rows.dur.hidden = sp
     rows.vd.hidden = !sp
     rows.bounce.hidden = !sp
+    const view = on.value === 'enter' || on.value === 'exit'
+    rows.line.hidden = !view || line0 === null
+    rows.margin.hidden = !view || line0 !== null
+    rows.threshold.hidden = !view
+    rows.past.hidden = on.value !== 'enter'
   }
   const build = (): TriggerConfig | null => {
     const a = action.value as Action
@@ -610,15 +668,21 @@ export function triggerRow(
     if (once.checked) {
       out.once = true
     }
-    // Kept, not edited here.
-    if (t.threshold !== undefined) {
-      out.threshold = t.threshold
-    }
-    if (t.rootMargin !== undefined) {
-      out.rootMargin = t.rootMargin
-    }
-    if (t.past !== undefined) {
-      out.past = t.past
+    if (out.on === 'enter' || out.on === 'exit') {
+      const rm =
+        line0 === null
+          ? margin.value.trim() || undefined
+          : marginOf(Number(line.value))
+      if (rm !== undefined) {
+        out.rootMargin = rm
+      }
+      const th = Math.min(1, Math.max(0, Number(threshold.value) || 0))
+      if (th > 0) {
+        out.threshold = th
+      }
+      if (out.on === 'enter' && past.value === 'play') {
+        out.past = 'play'
+      }
     }
     return out
   }
@@ -641,7 +705,11 @@ export function triggerRow(
     bounce,
     to,
     target,
-    once
+    once,
+    line,
+    margin,
+    threshold,
+    past
   ]) {
     el.addEventListener('change', emit)
   }
@@ -681,7 +749,11 @@ export function triggerRow(
       rows.bounce,
       field('Delay', unit(delay, 's')),
       field('Target', target),
-      field('Once', once)
+      field('Once', once),
+      rows.line,
+      rows.margin,
+      rows.threshold,
+      rows.past
     ),
     h('div', { class: 'tfoot' }, fireBtn, h('span', { class: 'spacer' }), del)
   )

@@ -268,7 +268,12 @@ Saving:
   value beside it. Triggers: event, action (to / rest / play / none),
   `to` as JSON, enabled, ease (named curves or spring), duration or
   settle and bounce, delay, target (a bare name is a data-fx name),
-  once. `threshold` and custom bezier values are kept but not editable.
+  once; on enter / exit, Line (a % down the viewport the element's top
+  crosses, saved as a bottom `rootMargin`; any other margin shows as
+  text), Threshold and, on enter, At load (`past`: land or play).
+  Custom bezier values are kept but not editable. Param sliders drag by
+  distance (Shift: finer), snap to `step` (ints: 1), and `bool` params
+  are switches.
 - The inspector isn't rebuilt while focus is inside it, so a drag or a
   typed value isn't interrupted; live values update in place.
 - With no config on the page, Start a config applies an empty one to

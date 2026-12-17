@@ -362,6 +362,7 @@ ${GLYPH_CSS}
 .tform .grid { display: grid; grid-template-columns: 72px minmax(0, 1fr);
   align-items: center; gap: 6px 8px; }
 .frow { display: contents; }
+.frow[hidden] { display: none; }
 .frow > .fc .switch { margin: 6px 0; }
 .tfoot { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 

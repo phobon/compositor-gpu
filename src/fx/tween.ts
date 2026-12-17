@@ -65,10 +65,31 @@ interface Channel {
   group: Group
 }
 
+export interface AnimatorOptions {
+  /**
+   * Lag smoothing, ms: a gap between steps longer than this (the main
+   * thread busy, as at page load while effects compile) counts as one
+   * 16 ms frame, so the tween carries on from where it was instead of
+   * jumping to where the clock says it should be. Unset: none (each step
+   * covers the whole gap). The runtime's tweens use LAG_MS.
+   */
+  lagMs?: number
+}
+
+/** The gap the runtime's tweens treat as a stall (AnimatorOptions). */
+export const LAG_MS = 100
+const FRAME_MS = 16
+
 export class Animator {
   private readonly chans = new Map<string, Channel>()
+  private readonly lagMs: number
 
-  constructor(private readonly write: (key: string, v: number[]) => void) {}
+  constructor(
+    private readonly write: (key: string, v: number[]) => void,
+    opts: AnimatorOptions = {}
+  ) {
+    this.lagMs = opts.lagMs ?? Number.POSITIVE_INFINITY
+  }
 
   get running(): boolean {
     return this.chans.size > 0
@@ -133,6 +154,12 @@ export class Animator {
   /** Advance to `now`; true while a channel still moves. */
   step(now: number): boolean {
     for (const [key, ch] of this.chans) {
+      // A stall: move the channel's clock on by all but one frame of it.
+      const gap = now - ch.last
+      if (gap > this.lagMs) {
+        ch.start += gap - FRAME_MS
+        ch.last += gap - FRAME_MS
+      }
       if (now <= ch.start) {
         ch.last = now
         continue
@@ -235,7 +262,9 @@ export function tweenNumber(
   const done = new Promise<void>((resolve) => {
     finish = resolve
   })
-  const animator = new Animator((_, v) => set(v[0] ?? to))
+  const animator = new Animator((_, v) => set(v[0] ?? to), {
+    lagMs: LAG_MS
+  })
   animator.to(
     { v: [to] },
     () => [from],

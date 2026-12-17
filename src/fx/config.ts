@@ -1,7 +1,7 @@
 import type { Effects } from './effects'
 import { type ParamSchema, parseHex } from './params'
 import { type EffectDef, type EffectHandle, getEffect } from './registry'
-import { Animator, DEFAULT_EASE, type Timing } from './tween'
+import { Animator, DEFAULT_EASE, LAG_MS, type Timing } from './tween'
 
 // Effects from a JSON config (docs/EDITOR.md): registry effects
 // (registry.ts) on the page or on matched elements, with triggers that
@@ -384,6 +384,15 @@ export function applyConfig(
         for (const r of records) {
           const first = !seen.has(r.target)
           seen.add(r.target)
+          // A threshold is a share of the element: one taller than the
+          // viewport can't show that much of itself, and never enters.
+          const rootH = r.rootBounds?.height
+          const elH = r.boundingClientRect.height
+          if (first && rootH && elH && (t.threshold ?? 0) > rootH / elH) {
+            warn(
+              `${t.on} threshold ${t.threshold} can't be reached: at most ${(rootH / elH).toFixed(2)} of the element fits in the viewport (use rootMargin, e.g. '0px 0px -40% 0px')`
+            )
+          }
           if (first && t.on === 'enter' && (t.past ?? 'land') === 'land') {
             const line = r.rootBounds?.bottom ?? window.innerHeight
             if (r.isIntersecting || r.boundingClientRect.top < line) {
@@ -547,7 +556,7 @@ export function applyConfig(
       handle,
       base,
       rest: base,
-      anim: new Animator((k, v) => write(inst, k, v)),
+      anim: new Animator((k, v) => write(inst, k, v), { lagMs: LAG_MS }),
       dir: 0,
       off: []
     }

@@ -99,3 +99,22 @@ test('stop leaves the value and drops done', () => {
   assert.equal(vals.get('a')?.[0], 2)
   assert.equal(done, 0)
 })
+
+test('with lag smoothing a stall counts as one frame', () => {
+  const vals = new Map<string, number[]>()
+  const anim = new Animator((k, v) => vals.set(k, v), { lagMs: 100 })
+  anim.to({ a: [10] }, () => [0], { duration: 1, ease: LINEAR }, 0)
+  // The first step comes 800 ms late: 16 ms in, not 800.
+  anim.step(800)
+  assert.ok(Math.abs((vals.get('a')?.[0] ?? 0) - 0.16) < 1e-9)
+  // Steady frames from there advance normally: 30 more is 496 ms in.
+  for (let f = 1; f <= 30; f++) {
+    anim.step(800 + f * 16)
+  }
+  assert.ok(Math.abs((vals.get('a')?.[0] ?? 0) - 4.96) < 1e-9)
+  // A spring too: it doesn't land on the first late step.
+  const s = new Animator((k, v) => vals.set(k, v), { lagMs: 100 })
+  s.to({ b: [1] }, () => [0], { ease: { spring: { visualDuration: 0.5 } } }, 0)
+  assert.equal(s.step(2000), true)
+  assert.ok((vals.get('b')?.[0] ?? 1) < 0.2)
+})
