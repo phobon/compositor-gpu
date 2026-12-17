@@ -590,6 +590,12 @@ develop), the `a` (reveal) and the `section` (trailImage, hoverTilt).
   (else its first media or text element). `[` / `]` still walk the
   element under the pointer.
 - A list item or span holding media or blocks is a Group, not Text.
+- Selection and hover are neutral, not the accent (`--sel`, `--sel-fg`,
+  `--hov` in editor/css.ts): a light frame, handles and tags with dark
+  text, a dark hover tag with a light line, the same light fill on the
+  selected tree and stack rows, faint white dashes on elements with
+  effects. Controls (switches, sliders, primary buttons) keep the
+  accent.
 - The dimming fades in only when nothing was selected; changing the
   selection moves its hole without restarting the fade (the flash).
 

@@ -11,6 +11,10 @@ ${UI_TOKENS}  --lw: 280px;
   --rw: 360px;
   /* The middle of the page area between the panels. */
   --mid: calc((100vw + var(--lw) - var(--rw)) / 2);
+  /* Selection and hover: neutral, not the accent. */
+  --sel: #f1f1f3;
+  --sel-fg: #121214;
+  --hov: rgb(255 255 255 / 0.7);
 }
 .ed[hidden] { display: none !important; }
 .note { color: var(--danger); margin: 0; }
@@ -31,28 +35,29 @@ ${GLYPH_CSS}
 .box.hover.same .tag { top: -50px; }
 .box.hover.same.lin .tag { top: 32px; }
 /* Hover: a thin line, nothing more. */
-.box.hover { box-shadow: inset 0 0 0 1px rgb(139 124 246 / 0.9); }
-.box.hover .tag { background: rgb(139 124 246 / 0.85); color: #fff; font-weight: 500; }
+.box.hover { box-shadow: inset 0 0 0 1px var(--hov), 0 0 0 1px rgb(0 0 0 / 0.35); }
+.box.hover .tag { background: rgb(38 38 42 / 0.95); color: #fff; font-weight: 500;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.18); }
 /* Selection: a solid frame with a halo, corner handles, a filled name
    tag and the size. */
-.box.sel { box-shadow: inset 0 0 0 2px var(--brand), 0 0 0 1px rgb(255 255 255 / 0.55),
+.box.sel { box-shadow: inset 0 0 0 2px var(--sel), 0 0 0 1px rgb(0 0 0 / 0.55),
   0 0 0 3px rgb(0 0 0 / 0.35); }
-.box.sel .tag { background: var(--brand); color: #fff;
+.box.sel .tag { background: var(--sel); color: var(--sel-fg);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.4); }
 .box .size { position: absolute; left: 50%; bottom: -24px; translate: -50% 0;
-  white-space: nowrap; padding: 2px 6px; border-radius: 4px; background: var(--brand);
-  color: #fff; font: 500 10.5px/14px var(--mono); }
+  white-space: nowrap; padding: 2px 6px; border-radius: 4px; background: var(--sel);
+  color: var(--sel-fg); font: 500 10.5px/14px var(--mono); }
 .box.sel.small .size { display: none; }
 .box .hd { position: absolute; width: 8px; height: 8px; border-radius: 2px;
-  background: #fff; box-shadow: inset 0 0 0 1.5px var(--brand), 0 1px 3px rgb(0 0 0 / 0.4); }
+  background: var(--sel); box-shadow: inset 0 0 0 1.5px rgb(0 0 0 / 0.55), 0 1px 3px rgb(0 0 0 / 0.4); }
 .box .hd.tl { left: -3px; top: -3px; }
 .box .hd.tr { right: -3px; top: -3px; }
 .box .hd.bl { left: -3px; bottom: -3px; }
 .box .hd.br { right: -3px; bottom: -3px; }
 .box.sel.pulse { animation: selpulse 450ms cubic-bezier(0.2, 0, 0, 1); }
 @keyframes selpulse {
-  from { outline: 2px solid rgb(139 124 246 / 0.9); outline-offset: 10px; }
-  to { outline: 2px solid rgb(139 124 246 / 0); outline-offset: 0; }
+  from { outline: 2px solid rgb(255 255 255 / 0.8); outline-offset: 10px; }
+  to { outline: 2px solid rgb(255 255 255 / 0); outline-offset: 0; }
 }
 /* The dimming outside the selection. */
 .spot { position: fixed; z-index: 2147483647; inset: 0; width: 100vw; height: 100vh;
@@ -62,10 +67,10 @@ ${GLYPH_CSS}
 @keyframes spotin { from { opacity: 0; } }
 .ed.preview .spot, .ed.comparing .spot { display: none; }
 /* Elements with effects: a faint dashed line. */
-.box.mark { outline: 1px dashed rgb(139 124 246 / 0.5); outline-offset: -1px; }
+.box.mark { outline: 1px dashed rgb(255 255 255 / 0.35); outline-offset: -1px; }
 .offchip { position: fixed; z-index: 2147483647; left: var(--mid); top: 54px;
   translate: -50% 0; display: inline-flex; align-items: center; gap: 6px; height: 28px;
-  padding: 0 12px; border: 0; border-radius: 999px; background: var(--brand); color: #fff;
+  padding: 0 12px; border: 0; border-radius: 999px; background: var(--sel); color: var(--sel-fg);
   font: 500 12px var(--mono); cursor: pointer; box-shadow: 0 4px 14px rgb(0 0 0 / 0.45); }
 .offchip.below { top: auto; bottom: 16px; }
 .offchip[hidden] { display: none; }
@@ -151,7 +156,7 @@ ${GLYPH_CSS}
 .sg.ch { color: var(--warn); }
 .cmp { position: fixed; z-index: 2147483647; top: 56px; left: var(--mid);
   translate: -50% 0; display: none; align-items: center; gap: 8px; padding: 6px 12px;
-  border-radius: 999px; background: var(--brand); color: #fff; font-weight: 500;
+  border-radius: 999px; background: var(--sel); color: var(--sel-fg); font-weight: 500;
   box-shadow: var(--shadow); pointer-events: none; }
 .ed.comparing .cmp { display: flex; }
 .ed.comparing .box.mark, .ed.comparing .box.sel { display: none; }
@@ -204,7 +209,7 @@ ${GLYPH_CSS}
 .insp .grip { left: -4px; }
 .grip::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px;
   width: 2px; background: transparent; transition: background-color 120ms; }
-.grip:hover::after, .grip.drag::after { background: var(--brand); }
+.grip:hover::after, .grip.drag::after { background: rgb(255 255 255 / 0.5); }
 .ed.resizing, .ed.resizing * { cursor: col-resize !important; user-select: none; }
 .rail { appearance: none; display: flex; flex-direction: column; align-items: center;
   gap: 10px; width: 100%; height: 100%; padding: 12px 0; border: 0; background: none;
@@ -224,19 +229,18 @@ ${GLYPH_CSS}
 .trow { display: flex; align-items: center; gap: 6px; height: 28px;
   padding: 0 6px 0 8px; border-radius: var(--r-sm);
   cursor: pointer; color: var(--fg-2); user-select: none; }
-/* The same states as on the page: hover is a thin brand line (on the
+/* The same states as on the page: hover is a thin light line (on the
    row or its element), the selection is filled like the frame's tag. */
-.trow:hover, .trow.hover { background: rgb(139 124 246 / 0.08); color: var(--fg);
-  box-shadow: inset 0 0 0 1px rgb(139 124 246 / 0.9); }
-.trow[aria-selected="true"] { background: var(--brand); color: #fff;
+.trow:hover, .trow.hover { background: rgb(255 255 255 / 0.04); color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--hov); }
+.trow[aria-selected="true"] { background: var(--sel); color: var(--sel-fg);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.3); }
 .trow[aria-selected="true"]:hover, .trow[aria-selected="true"].hover {
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.6), 0 2px 8px rgb(0 0 0 / 0.3); }
-.trow[aria-selected="true"] .tk, .trow[aria-selected="true"] .tl { color: #fff; }
-.trow[aria-selected="true"] .tl { opacity: 0.75; }
-.trow[aria-selected="true"] .glyph { color: #fff; background: rgb(255 255 255 / 0.2);
-  box-shadow: none; }
-.trow[aria-selected="true"] .badge { background: rgb(255 255 255 / 0.2); color: #fff; }
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.35), 0 2px 8px rgb(0 0 0 / 0.3); }
+.trow[aria-selected="true"] .tk, .trow[aria-selected="true"] .tl { color: var(--sel-fg); }
+.trow[aria-selected="true"] .tl { opacity: 0.6; }
+.trow[aria-selected="true"] .glyph { filter: saturate(1.4) brightness(0.55); }
+.trow[aria-selected="true"] .badge { background: rgb(0 0 0 / 0.1); color: var(--sel-fg); }
 .trow.dim .tl { color: var(--muted-fg); }
 .trow.page { margin-bottom: 4px; }
 .trow.page .tl { font-family: inherit; font-weight: 500; color: var(--fg-2); }
@@ -249,9 +253,9 @@ ${GLYPH_CSS}
 .tl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--muted-fg); }
 .trow > .i { flex: none; color: var(--muted-fg); }
-.trow[aria-selected="true"] > .i { color: #fff; }
+.trow[aria-selected="true"] > .i { color: var(--sel-fg); }
 .trow.dim .tk { color: var(--fg-2); }
-.trow.dim[aria-selected="true"] .tk, .trow.dim[aria-selected="true"] .tl { color: #fff; }
+.trow.dim[aria-selected="true"] .tk, .trow.dim[aria-selected="true"] .tl { color: var(--sel-fg); }
 .tgroup { appearance: none; display: flex; align-items: center; gap: 6px; width: 100%;
   height: 28px; margin-top: 8px; padding: 0 6px; border: 0; border-radius: var(--r-sm);
   background: none; color: var(--muted-fg); font-size: 11px; font-weight: 500;
@@ -268,13 +272,13 @@ ${GLYPH_CSS}
 .subhead .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .selchip { display: inline-flex; align-items: center; gap: 2px; height: 24px;
   padding: 0 2px 0 8px; border-radius: var(--r-sm); cursor: pointer;
-  background: rgb(139 124 246 / 0.14); box-shadow: inset 0 0 0 1px rgb(139 124 246 / 0.35);
+  background: rgb(255 255 255 / 0.08); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.2);
   font: 11px var(--mono); color: var(--fg); }
 .scopeseg { align-self: stretch; }
 .scopeseg .tab { flex: 1; justify-content: center; height: 26px; font-size: 12px; }
 .field.scope .fc { gap: 8px; }
 .sh .glyph { margin-right: -2px; }
-.badge.fx { background: rgb(139 124 246 / 0.2); color: #cbc2ff; }
+.badge.fx { background: rgb(255 255 255 / 0.1); color: var(--fg-2); }
 .tempty { margin: 0; padding: 16px 8px; color: var(--muted-fg); }
 .pop { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
   scrollbar-width: thin; scrollbar-color: var(--muted-2) transparent; }
