@@ -3,7 +3,15 @@ import type { EffectDef } from '../fx/registry'
 import type { InspectedElement } from '../gpu/graph'
 import type { Compositor } from '../types'
 import { devName, devRead, devWrite } from './dev_file'
-import { addEffect, History, moveEffect, uniqueId } from './edits'
+import {
+  addEffect,
+  type CopiedEffect,
+  copyEffects,
+  History,
+  moveEffect,
+  pasteEffects,
+  uniqueId
+} from './edits'
 import { type ConfigDiff, describeDiff, diffConfigs } from './file'
 import { hintOf, kindOf } from './kinds'
 import {
@@ -53,6 +61,17 @@ export const countOf = (sel: string): number => {
   } catch {
     return 0
   }
+}
+
+/** localStorage key of the copied effects. */
+const CLIPBOARD_KEY = 'compositor-gpu:edit-clipboard'
+
+/** What copy() keeps. */
+export interface Clipboard {
+  v: 1
+  /** Where they were copied from (an element's name, or 'page'). */
+  from: string
+  effects: CopiedEffect[]
 }
 
 export class EditSession {
@@ -355,6 +374,97 @@ export class EditSession {
       void this.nameWrite(one, named)
     }
     return t.id
+  }
+
+  /** The copied effects (copy()), kept in localStorage so they paste
+   * on another page or after a reload. */
+  clipboard(): Clipboard | null {
+    try {
+      const raw = localStorage.getItem(CLIPBOARD_KEY)
+      const c = raw ? (JSON.parse(raw) as Clipboard) : null
+      return c?.v === 1 && Array.isArray(c.effects) && c.effects.length
+        ? c
+        : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Copy effects `ids` (params, media, enabled, triggers); `from`
+   * names where they came from in the paste button. */
+  copy(ids: readonly string[], from: string): number {
+    const live = this.live()
+    const effects = live ? copyEffects(live.config, ids) : []
+    if (!effects.length) {
+      return 0
+    }
+    const clip: Clipboard = { v: 1, from, effects }
+    try {
+      localStorage.setItem(CLIPBOARD_KEY, JSON.stringify(clip))
+    } catch {
+      this.status('Couldn’t keep the copy (storage is off).')
+      return 0
+    }
+    // Also as text, for pasting into a config by hand.
+    void navigator.clipboard
+      ?.writeText(
+        JSON.stringify(
+          effects.map(({ from: _f, ...e }) => e),
+          null,
+          2
+        )
+      )
+      .catch(() => {})
+    this.status(
+      `Copied ${effects.length === 1 ? (effects[0]?.from ?? 'an effect') : `${effects.length} effects`}.`
+    )
+    this.emit()
+    return effects.length
+  }
+
+  /** Of the copied effects, those that can go on `to` (the page, or
+   * elements). */
+  pastable(to: 'page' | 'element'): CopiedEffect[] {
+    const reg = this.mods?.registry
+    return (this.clipboard()?.effects ?? []).filter((e) =>
+      reg?.getEffect(e.effect)?.scopes.includes(to)
+    )
+  }
+
+  /** Paste the copied effects onto `to` (see Target: the page, the
+   * elements given, or a selector); returns the new ids. */
+  paste(to: Target): string[] {
+    this.endTry()
+    const live = this.live()
+    const effects = this.pastable(to === null ? 'page' : 'element')
+    if (!live || !effects.length) {
+      return []
+    }
+    const one =
+      to instanceof Element
+        ? to
+        : Array.isArray(to) && to.length === 1
+          ? to[0]
+          : null
+    const named = one instanceof Element ? this.nameFor(one) : null
+    let match: Match | null = null
+    let base: string | null = null
+    if (typeof to === 'string') {
+      match = { selector: to }
+    } else if (to !== null) {
+      const els = Array.isArray(to) ? to : [to as Element]
+      match = this.matchFor(els)
+      base = els[0] ? suggestName(els[0]) : 'element'
+    }
+    const r = pasteEffects(live.config, match, effects, base)
+    this.commit(r.config)
+    if (named && one instanceof Element) {
+      void this.nameWrite(one, named)
+    }
+    this.status(
+      `Pasted ${r.ids.length === 1 ? r.ids[0] : `${r.ids.length} effects`}.`
+    )
+    return r.ids
   }
 
   /** Move effect `id` onto `el` alone (it matched several). */

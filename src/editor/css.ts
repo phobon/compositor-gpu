@@ -227,7 +227,8 @@ ${GLYPH_CSS}
 .tlist { flex: 1; overflow: auto; padding: 6px; overscroll-behavior: contain;
   scrollbar-width: thin; scrollbar-color: var(--muted-2) transparent; }
 .trow { display: flex; align-items: center; gap: 6px; height: 28px;
-  padding: 0 6px 0 8px; border-radius: var(--r-sm);
+  padding: 0 6px 0 calc(4px + var(--d, 0) * 14px); border-radius: var(--r-sm);
+  position: relative;
   cursor: pointer; color: var(--fg-2); user-select: none; }
 /* The same states as on the page: hover is a thin light line (on the
    row or its element), the selection is filled like the frame's tag. */
@@ -242,6 +243,12 @@ ${GLYPH_CSS}
 .trow[aria-selected="true"] .glyph { filter: saturate(1.4) brightness(0.55); }
 .trow[aria-selected="true"] .badge { background: rgb(0 0 0 / 0.1); color: var(--sel-fg); }
 .trow.dim .tl { color: var(--muted-fg); }
+/* Nesting: a guide line per level above the row. */
+.trow[aria-level]:not([aria-level="1"])::before { content: ''; position: absolute;
+  top: 0; bottom: 0; left: calc(11px + (var(--d, 0) - 1) * 14px); width: 1px;
+  background: var(--ring-1); }
+.tc .badge.nest { background: transparent; box-shadow: inset 0 0 0 1px var(--ring-1);
+  color: var(--muted-fg); }
 .trow.page { margin-bottom: 4px; }
 .trow.page .tl { font-family: inherit; font-weight: 500; color: var(--fg-2); }
 .tw { flex: none; display: grid; place-items: center; width: 16px; height: 16px;
@@ -300,6 +307,8 @@ ${GLYPH_CSS}
 .pfoot2 { position: sticky; bottom: 0; padding: 10px; background: var(--bg);
   box-shadow: 0 -1px 0 var(--ring-1); }
 .addfx { display: flex; flex-direction: column; gap: 6px; }
+.cliprow { display: flex; gap: 6px; flex-wrap: wrap; padding: 2px 0; }
+.cliprow .btn { flex: 1; justify-content: center; }
 .addfx > .btn { align-self: stretch; justify-content: center; }
 .addhead { display: flex; align-items: center; gap: 6px; }
 .addhead .input { flex: 1; min-width: 0; }

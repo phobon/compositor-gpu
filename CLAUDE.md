@@ -219,7 +219,9 @@ unit-tested; kinds: "Image · gravitics" labels), dev_file.ts (the
 page's `file` and JSX names through `compositor-gpu/vite`,
 `src/vite/`: `configWriter()`, a dev-only Vite plugin; jsx.ts tags host
 JSX with `data-gpu-src` and writes `data-fx` names), store.ts (File
-System Access, IndexedDB, drafts). The tools
+System Access, IndexedDB, drafts). Copying effects between elements:
+`copyEffects` / `pasteEffects` in edits.ts, `EditSession.copy` /
+`paste` (a localStorage clipboard; docs/EDITOR.md E12). The tools
 share one look: `src/util/ui_css.ts` (`UI_TOKENS`, `UI_BASE`), used by
 the editor, devtools and viewer CSS; DialKit takes
 it through `applyDialsTheme()`.

@@ -115,6 +115,25 @@ export function effectCard(
     }
   })
 
+  const copyBtn = h(
+    'button',
+    {
+      class: 'btn ghost icon sm',
+      type: 'button',
+      title: `Copy ${i.id} (params and triggers) to paste on another element`,
+      'aria-label': `Copy ${i.id}`
+    },
+    icon('copy', 14)
+  )
+  copyBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    if (s.copy([i.id], i.id)) {
+      // The inspector has focus, which holds off its refresh: Paste
+      // appears now.
+      opts.rebuild()
+    }
+  })
+
   const params: HTMLElement[] = []
   for (const [key, pd] of Object.entries(def?.schema ?? {})) {
     const value = cfg?.params?.[key]
@@ -222,6 +241,7 @@ export function effectCard(
         : null,
       h('span', { class: 'spacer' }),
       enabled,
+      copyBtn,
       remove
     ),
     h(
@@ -284,6 +304,63 @@ function scopeRow(
     h('div', { class: 'fl' }, h('span', { class: 'flt', text: 'Applies to' })),
     h('div', { class: 'fc' }, h('span', { text: `${n} elements` }), only)
   )
+}
+
+/** Copy every effect shown (`ids`), and paste the copied ones onto the
+ * selection (`to`: the page, or elements). Paste is always there,
+ * disabled until something that can go on the selection is copied.
+ * `changed` rebuilds the inspector after either. */
+export function clipRow(
+  s: EditSession,
+  ids: readonly string[],
+  from: string,
+  to: Target,
+  changed: (pasted: string[]) => void
+): HTMLElement {
+  const clip = s.clipboard()
+  const can = s.pastable(to === null ? 'page' : 'element')
+  const copy =
+    ids.length > 0
+      ? h(
+          'button',
+          {
+            class: 'btn secondary sm',
+            type: 'button',
+            title: 'Copy these effects (⌘C) to paste on other elements',
+            'aria-label': 'Copy effects'
+          },
+          icon('copy', 14),
+          ids.length === 1 ? 'Copy effect' : `Copy ${ids.length} effects`
+        )
+      : null
+  copy?.addEventListener('click', () => {
+    if (s.copy(ids, from)) {
+      changed([])
+    }
+  })
+  const title = !clip
+    ? 'Nothing copied yet: copy an effect (its card’s copy button, or ⌘C) to paste it here'
+    : !can.length
+      ? `What’s copied can’t go on ${to === null ? 'the page' : 'an element'}`
+      : `Paste ${can.map((e) => e.from).join(', ')} (⌘V), from ${clip.from}`
+  const paste = h(
+    'button',
+    {
+      class: 'btn secondary sm',
+      type: 'button',
+      title,
+      disabled: !can.length,
+      'aria-label': 'Paste effects'
+    },
+    icon('paste', 14),
+    can.length === 1
+      ? `Paste ${can[0]?.effect ?? 'effect'}`
+      : can.length > 1
+        ? `Paste ${can.length} effects`
+        : 'Paste'
+  )
+  paste.addEventListener('click', () => changed(s.paste(to)))
+  return h('div', { class: 'cliprow' }, copy, paste)
 }
 
 /** The Add effect button and, open, the effects for `scope`: hovering

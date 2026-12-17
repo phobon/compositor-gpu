@@ -104,6 +104,52 @@ export function addEffect(
   return m
 }
 
+/** An effect as copied: everything but its id, and the id it had (for
+ * naming the paste). */
+export type CopiedEffect = Omit<EffectConfig, 'id'> & { from: string }
+
+/** Effects `ids` of `c` for pasting elsewhere, in their order in `c`
+ * (deep copies; missing ids are skipped). */
+export function copyEffects(
+  c: FxConfig,
+  list: readonly string[]
+): CopiedEffect[] {
+  const out: CopiedEffect[] = []
+  for (const id of list) {
+    const found = findEffect(c, id)
+    if (found) {
+      const { id: from, ...rest } = JSON.parse(
+        JSON.stringify(found.effect)
+      ) as EffectConfig
+      out.push({ ...rest, from })
+    }
+  }
+  return out
+}
+
+/** Add `effects` on the page (match null) or on the elements `match`
+ * finds, each with its params, media, enabled and triggers, named
+ * `${base}-${effect}` (made unique). Returns the config and the new ids. */
+export function pasteEffects(
+  c: FxConfig,
+  match: Match | null,
+  effects: readonly CopiedEffect[],
+  base: string | null
+): { config: FxConfig; ids: string[] } {
+  let next = c
+  const added: string[] = []
+  for (const e of effects) {
+    const { from: _from, ...rest } = e
+    const id = uniqueId(next, base ? `${base}-${e.effect}` : e.effect)
+    next = addEffect(next, match, e.effect, id)
+    next = editEffect(next, id, (m) => {
+      Object.assign(m, JSON.parse(JSON.stringify(rest)), { id })
+    })
+    added.push(id)
+  }
+  return { config: next, ids: added }
+}
+
 /** Remove effect `id`; an element entry left empty goes too. */
 export function removeEffect(c: FxConfig, id: string): FxConfig {
   const m = copy(c)

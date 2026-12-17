@@ -599,6 +599,26 @@ develop), the `a` (reveal) and the `section` (trailImage, hoverTilt).
 - The dimming fades in only when nothing was selected; changing the
   selection moves its hole without restarting the fade (the flash).
 
+## Deviations (E12): copying effects between elements
+
+- **Copy**: each effect card has a copy button; the inspector's
+  **Copy effect / Copy N effects** button (or ⌘C with nothing selected
+  on the page as text) copies every effect shown for the selection.
+  A copy holds the effects' configs without their ids (`CopiedEffect`,
+  `copyEffects` in edits.ts: params, media, enabled, triggers) and where
+  they came from, in localStorage (`compositor-gpu:edit-clipboard`), so
+  it pastes on another page or after a reload; it's also put on the
+  system clipboard as JSON, for pasting into a config by hand.
+- **Paste**: **Paste …** in the inspector (or ⌘V) adds the copied
+  effects that can go on the selection (element-scoped ones onto
+  elements, page-scoped ones onto the page) to the selected elements,
+  matched and named as Add effect does (a `data-fx` name written into
+  the JSX for one element), ids `${name}-${effect}` made unique
+  (`pasteEffects`). One undo step per paste. The palette has both as
+  actions.
+- Triggers that listen on other elements (`target`) are pasted as they
+  are: they still name the elements of the page they came from.
+
 ## Open questions
 
 - Several region passes on one element (a blur and a reveal on the

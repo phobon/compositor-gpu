@@ -4,7 +4,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   addEffect,
+  copyEffects,
   moveEffect,
+  pasteEffects,
   findEffect,
   History,
   removeEffect,
@@ -105,4 +107,43 @@ test('moving an effect narrows it to another match', () => {
     }
   ])
   assert.equal(moveEffect(c, 'nope', all), c)
+})
+
+test('copied effects paste with their settings under new ids', () => {
+  let c = addEffect(empty, { fx: 'stack' }, 'explode', 'stack-explode')
+  c = setParam(c, 'stack-explode', 'spacing', 70)
+  c = setTrigger(c, 'stack-explode', 0, {
+    on: 'enter',
+    to: { progress: 1 },
+    ease: { spring: { visualDuration: 0.9, bounce: 0.1 } }
+  })
+  c = setEnabled(c, 'stack-explode', false)
+  c = addEffect(c, { fx: 'stack' }, 'print', 'stack-print')
+  const copied = copyEffects(c, ['stack-explode', 'missing'])
+  assert.equal(copied.length, 1)
+  assert.equal(copied[0]?.from, 'stack-explode')
+  const r = pasteEffects(c, { fx: 'projects' }, copied, 'projects')
+  assert.deepEqual(r.ids, ['projects-explode'])
+  const pasted = findEffect(r.config, 'projects-explode')
+  assert.deepEqual(pasted?.match, { fx: 'projects' })
+  assert.deepEqual(pasted?.effect, {
+    id: 'projects-explode',
+    effect: 'explode',
+    params: { spacing: 70 },
+    enabled: false,
+    triggers: [
+      {
+        on: 'enter',
+        to: { progress: 1 },
+        ease: { spring: { visualDuration: 0.9, bounce: 0.1 } }
+      }
+    ]
+  })
+  // The copy is independent of the source, and pasting twice makes a
+  // second id.
+  const again = pasteEffects(r.config, { fx: 'projects' }, copied, 'projects')
+  assert.deepEqual(again.ids, ['projects-explode-2'])
+  assert.deepEqual(findEffect(again.config, 'stack-explode')?.effect.params, {
+    spacing: 70
+  })
 })

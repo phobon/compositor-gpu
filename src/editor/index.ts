@@ -14,7 +14,7 @@
 
 import type { Compositor } from '../types'
 import { h } from '../util/h'
-import { addList, effectCard, type LiveRow } from './cards'
+import { addList, clipRow, effectCard, type LiveRow } from './cards'
 import { CSS } from './css'
 import { effectGlyph } from './glyphs'
 import { type IconName, icon } from './icons'
@@ -402,6 +402,8 @@ class OnPageEditor implements Editor {
   })
   private treeKey = ''
   private treeRows = new Map<Element | 'page', HTMLElement>()
+  /** Tree rows closed by their twisty. */
+  private readonly collapsed = new Set<Element>()
   /** The tree row marked as hovered (the page's hover outline). */
   private hoverRow: HTMLElement | null = null
   /** The tree's "Other layers" group is open. */
@@ -1308,6 +1310,10 @@ class OnPageEditor implements Editor {
     if (typingIn(e)) {
       return
     }
+    if (mod && (k === 'c' || k === 'v') && this.clipKey(k)) {
+      e.preventDefault()
+      return
+    }
     if (mod && k === 'z') {
       e.preventDefault()
       if (e.shiftKey) {
@@ -1348,6 +1354,53 @@ class OnPageEditor implements Editor {
     } else if (e.key === ']' && this.hovered) {
       this.step(-1)
     }
+  }
+
+  /** ⌘C: copy the selection's effects; ⌘V: paste the copied ones onto
+   * it. False (the browser's own copy) with text selected on the page
+   * or nothing to copy or paste. */
+  private clipKey(k: 'c' | 'v'): boolean {
+    if (!this.sel) {
+      return false
+    }
+    const els = this.selected()
+    const page = els.length === 0
+    if (k === 'c') {
+      if (!window.getSelection()?.isCollapsed) {
+        return false
+      }
+      const ids = this.selIds()
+      if (!ids.length) {
+        return false
+      }
+      this.s.copy(ids, page ? 'page' : describe(els[0] as Element, 40))
+      this.refresh(true)
+      return true
+    }
+    if (!this.s.pastable(page ? 'page' : 'element').length) {
+      return false
+    }
+    for (const id of this.s.paste(page ? null : els)) {
+      this.openCards.add(id)
+    }
+    this.refresh(true)
+    return true
+  }
+
+  /** The effects the inspector shows for the selection: on the page, or
+   * on every selected element. */
+  private selIds(): string[] {
+    const els = this.selected()
+    const insts = this.s
+      .instances()
+      .filter((i) =>
+        els.length ? i.el !== null && els.includes(i.el) : i.el === null
+      )
+    return [...new Set(insts.map((i) => i.id))].filter(
+      (id) =>
+        els.length < 2 ||
+        els.every((e) => insts.some((i) => i.id === id && i.el === e))
+    )
   }
 
   private readonly onKeyUp = (e: KeyboardEvent): void => {
@@ -1840,15 +1893,82 @@ class OnPageEditor implements Editor {
         .toLowerCase()
     const match = (el: Element): boolean =>
       words.every((w) => textOf(el).includes(w))
-    const rows = withFx.filter(match)
-    const rest = others.filter(match)
     const showRest = this.showOthers || words.length > 0
+    // Layers nest by containment: effects, then (shown) the other
+    // composited layers, dimmed, in one tree.
+    const nodes = [...withFx, ...(showRest ? others : [])].sort(docOrder)
+    const parent = new Map<Element, Element | null>()
+    const stack: Element[] = []
+    for (const el of nodes) {
+      while (stack.length && !stack[stack.length - 1]?.contains(el)) {
+        stack.pop()
+      }
+      parent.set(el, stack[stack.length - 1] ?? null)
+      stack.push(el)
+    }
+    const ancestors = (el: Element): Element[] => {
+      const out: Element[] = []
+      for (let p = parent.get(el); p; p = parent.get(p)) {
+        out.push(p)
+      }
+      return out
+    }
+    // A selection made on the page opens the layers around it.
+    if (this.revealSel && isEl(this.sel)) {
+      const sel = this.sel.el
+      for (const c of [...this.collapsed]) {
+        if (c !== sel && c.contains(sel)) {
+          this.collapsed.delete(c)
+        }
+      }
+    }
+    // Filtered: the matches and the layers around them.
+    const shown = new Set<Element>()
+    for (const el of nodes) {
+      if (!words.length || match(el)) {
+        shown.add(el)
+        for (const a of ancestors(el)) {
+          shown.add(a)
+        }
+      }
+    }
+    const kids = new Map<Element | null, Element[]>()
+    for (const el of nodes) {
+      if (shown.has(el)) {
+        const p = parent.get(el) ?? null
+        kids.set(p, [...(kids.get(p) ?? []), el])
+      }
+    }
+    /** Effects on the layers inside `el` (shown when it's collapsed). */
+    const nestedFx = (el: Element): number =>
+      (kids.get(el) ?? []).reduce(
+        (n, k) => n + (fxOf.get(k)?.length ?? 0) + nestedFx(k),
+        0
+      )
+    const restCount = others.filter(match).length
+    const order: [Element, number][] = []
+    const walk = (p: Element | null, depth: number): void => {
+      for (const el of kids.get(p) ?? []) {
+        order.push([el, depth])
+        if (!this.collapsed.has(el) || words.length) {
+          walk(el, depth + 1)
+        }
+      }
+    }
+    walk(null, 0)
     const key = JSON.stringify([
       words,
       showRest,
       pageTypes,
-      rows.map((el) => [idOf(el), describe(el), typesOf.get(el)]),
-      showRest ? rest.map((el) => [idOf(el), describe(el)]) : rest.length
+      order.map(([el, d]) => [
+        idOf(el),
+        d,
+        describe(el),
+        typesOf.get(el),
+        kids.has(el),
+        this.collapsed.has(el)
+      ]),
+      restCount
     ])
     if (key !== this.treeKey) {
       this.treeKey = key
@@ -1865,8 +1985,11 @@ class OnPageEditor implements Editor {
       page.classList.add('page')
       this.treeRows.set('page', page)
       out.push(page)
-      const row = (el: Element, dim: boolean): HTMLElement => {
+      const row = (el: Element, depth: number): HTMLElement => {
         const k = kindOf(el)
+        const open = !this.collapsed.has(el) || words.length > 0
+        const hasKids = kids.has(el)
+        const hidden = hasKids && !open ? nestedFx(el) : 0
         const r = this.treeRow({
           label: kindName(k),
           hint: hintOf(el, 60),
@@ -1876,6 +1999,21 @@ class OnPageEditor implements Editor {
           types: typesOf.get(el) ?? [],
           icon: KIND_ICON[k],
           el,
+          depth,
+          twisty: hasKids
+            ? {
+                open,
+                hidden,
+                toggle: () => {
+                  if (this.collapsed.has(el)) {
+                    this.collapsed.delete(el)
+                  } else {
+                    this.collapsed.add(el)
+                  }
+                  this.renderTree()
+                }
+              }
+            : undefined,
           run: (e) => {
             if (e.shiftKey || e.metaKey) {
               this.toggleSel(el)
@@ -1885,14 +2023,14 @@ class OnPageEditor implements Editor {
             }
           }
         })
-        if (dim) {
+        if (!fxOf.has(el)) {
           r.classList.add('dim')
         }
         this.treeRows.set(el, r)
         return r
       }
-      out.push(...rows.map((el) => row(el, false)))
-      if (!rows.length) {
+      out.push(...order.map(([el, d]) => row(el, d)))
+      if (!order.length) {
         out.push(
           h('p', {
             class: 'tempty',
@@ -1902,28 +2040,27 @@ class OnPageEditor implements Editor {
           })
         )
       }
-      if (rest.length) {
+      if (restCount && !words.length) {
         const head = h(
           'button',
           {
             class: 'tgroup',
             type: 'button',
-            'aria-expanded': String(showRest),
+            'aria-pressed': String(showRest),
             title:
-              'Elements the compositor draws as their own layer (opacity, transforms, filters), with no effects'
+              'Also list the elements the compositor draws as their own layer (opacity, transforms, filters) with no effects, dimmed, where they sit in the tree'
           },
-          icon('chevronRight', 12),
-          h('span', { text: 'Other layers' }),
-          h('span', { class: 'muted', text: String(rest.length) })
+          icon(showRest ? 'eye' : 'layers', 12),
+          h('span', {
+            text: showRest ? 'Hide other layers' : 'Show other layers'
+          }),
+          h('span', { class: 'muted', text: String(restCount) })
         )
         head.addEventListener('click', () => {
           this.showOthers = !this.showOthers
           this.renderTree()
         })
         out.push(head)
-        if (showRest) {
-          out.push(...rest.map((el) => row(el, true)))
-        }
       }
       this.treeList.replaceChildren(...out)
     }
@@ -1938,16 +2075,35 @@ class OnPageEditor implements Editor {
     types: readonly string[]
     icon: IconName
     el?: Element
+    /** Nesting level (0: top). */
+    depth?: number
+    /** A layer with layers inside: open or not, and the effects its
+     * closed rows hide. */
+    twisty?: { open: boolean; hidden: number; toggle(): void }
     run(e: MouseEvent): void
   }): HTMLElement {
+    const tw = h('span', { class: 'tw' })
+    if (o.twisty) {
+      const t = o.twisty
+      tw.append(icon('chevronRight', 12))
+      tw.title = t.open ? 'Collapse' : 'Expand'
+      tw.addEventListener('click', (e) => {
+        e.stopPropagation()
+        t.toggle()
+      })
+    }
     const row = h(
       'div',
       {
         class: 'trow',
         role: 'treeitem',
         title: o.title,
-        'aria-selected': 'false'
+        'aria-selected': 'false',
+        'aria-level': (o.depth ?? 0) + 1,
+        'aria-expanded': o.twisty ? String(o.twisty.open) : undefined,
+        style: o.depth ? `--d: ${o.depth}` : undefined
       },
+      o.el ? tw : null,
       icon(o.icon, 14),
       h('span', { class: 'tk', text: o.label }),
       o.hint ? h('span', { class: 'tl', text: o.hint }) : null,
@@ -1960,6 +2116,13 @@ class OnPageEditor implements Editor {
         }),
         o.types.length > 3
           ? h('span', { class: 'badge fx', text: `+${o.types.length - 3}` })
+          : null,
+        o.twisty && !o.twisty.open && o.twisty.hidden > 0
+          ? h('span', {
+              class: 'badge nest',
+              text: `${o.twisty.hidden} inside`,
+              title: `${o.twisty.hidden} effect${o.twisty.hidden === 1 ? '' : 's'} on layers inside`
+            })
           : null
       )
     )
@@ -2046,7 +2209,8 @@ class OnPageEditor implements Editor {
       insts.map((i) => [i.cfg, i.handle.enabled]),
       live?.version,
       this.s.mods !== null,
-      live !== null
+      live !== null,
+      this.s.clipboard()?.effects.map((e) => e.from)
     ])
     const focused = this.pop.contains(
       (this.host.shadowRoot?.activeElement as Node | null) ?? null
@@ -2236,6 +2400,19 @@ class OnPageEditor implements Editor {
           })
         )
       }
+      const clip = clipRow(
+        this.s,
+        ids,
+        el ? describe(el, 40) : 'page',
+        el ? els : null,
+        (added) => {
+          for (const id of added) {
+            this.openCards.add(id)
+          }
+          this.refresh(true)
+        }
+      )
+      body.push(clip)
       foot = addList(
         this.s,
         el ? 'element' : 'page',
@@ -2478,6 +2655,18 @@ class OnPageEditor implements Editor {
       this.s.store.supported ? 'Open…' : 'Upload…',
       () => void this.s.openFile()
     )
+    if (this.sel && this.s.live()) {
+      const ids = this.selIds()
+      if (ids.length) {
+        act(`Copy effects (${ids.length})`, () => this.clipKey('c'))
+      }
+      const n = this.s.pastable(
+        this.selected().length ? 'element' : 'page'
+      ).length
+      if (n) {
+        act(`Paste effects (${n})`, () => this.clipKey('v'))
+      }
+    }
     act('Undo', () => this.s.undo())
     act('Redo', () => this.s.redo())
     act(this.preview ? 'Select mode' : 'Preview mode', () =>
