@@ -344,11 +344,14 @@ export const describeEl = (n: Node): string => {
 }
 
 /**
- * Animations made from script (`element.animate()`, or an Animation's
- * `play()`) fire none of the transition/animation events DomSync tracks,
- * so the two entry points are wrapped, once, the first time a DomSync
- * starts, and report their targets to every started DomSync. The
- * wrappers call through unchanged. CSS animations and transitions are left
+ * Animations made from script (`element.animate()`, an Animation's
+ * `play()`, or setting its `startTime`) fire none of the
+ * transition/animation events DomSync tracks, so the three entry points
+ * are wrapped, once, the first time a DomSync starts, and report their
+ * targets to every started DomSync. Motion 15 retargets an interrupted
+ * animation with `new Animation(new KeyframeEffect(…))` started by
+ * `startTime`, never calling the other two. The wrappers call through
+ * unchanged. CSS animations and transitions are left
  * to their events. Not covered: a paused script animation scrubbed by
  * setting `currentTime` (no call to observe).
  */
@@ -394,6 +397,22 @@ function hookScriptAnimations(): void {
   Animation.prototype.play = function (this: Animation): void {
     play.call(this)
     reportScriptAnimation(this)
+  }
+  const start = Object.getOwnPropertyDescriptor(
+    Animation.prototype,
+    'startTime'
+  )
+  const setStart = start?.set
+  if (start && setStart) {
+    Object.defineProperty(Animation.prototype, 'startTime', {
+      ...start,
+      set(this: Animation, t: CSSNumberish | null): void {
+        setStart.call(this, t)
+        if (t !== null && this.playState === 'running') {
+          reportScriptAnimation(this)
+        }
+      }
+    })
   }
 }
 

@@ -490,9 +490,10 @@ to `offsetWidth/Height`, glyphs to the font's content height). `matrix3d` is
 flattened to 2D. Running CSS transitions/animations produce no mutation
 records, so `DomSync` tracks them via transition/animation events and the
 frame re-reads their parents' subtrees every frame while they run. Script
-animations (`element.animate()`, `Animation.play()`, which Motion uses
-for opacity/transform) fire no events: the first DomSync to start wraps
-those two entry points (`hookScriptAnimations`), and each reports its
+animations (`element.animate()`, `Animation.play()`, setting
+`Animation.startTime`; Motion uses all three for opacity/transform, the
+last when it retargets) fire no events: the first DomSync to start wraps
+those entry points (`hookScriptAnimations`), and each reports its
 target until its `finished` settles. A paused one scrubbed through
 `currentTime` is not seen. Italic
 runs whose face has no italic get a synthetic 14° shear via the same affine.
