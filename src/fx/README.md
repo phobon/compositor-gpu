@@ -198,6 +198,8 @@ followed.
 ```ts
 params: {
   strength: { type: 'f32',   default: 0, min: 0, max: 1 },
+  levels:   { type: 'i32',   default: 4, min: 2, max: 16 },
+  mono:     { type: 'bool',  default: false },
   center:   { type: 'vec2',  default: [0.5, 0.5] },
   axis:     { type: 'vec3',  default: [0, 0, 1] },
   rect:     { type: 'vec4',  default: [0, 0, 1, 1] },
@@ -205,8 +207,14 @@ params: {
 }
 ```
 
-`pass.params` is a `Proxy`: `f32` reads as a number, the rest as arrays of
-floats. A colour is `[r, g, b, a]`, sRGB-encoded and unpremultiplied
+`pass.params` is a `Proxy`: `f32`, `i32` and `u32` read as numbers,
+`bool` as true or false, the rest as arrays of floats. Integer params
+round on write (`u32` doesn't go below 0) and a number written to a
+`bool` is true from 0.5, so a tween or a slider can't leave a fraction.
+In WGSL a `bool` is a `u32`, 0 or 1 (uniform buffers can't hold
+`bool`): test it with `params.mono != 0u` (`P.mono.$ !== 0` in a
+`'use gpu'` hook). `step` is metadata for UIs too: the increment a
+slider moves in (default 1 for `i32` and `u32`). A colour is `[r, g, b, a]`, sRGB-encoded and unpremultiplied
 (like the rest of the library); it accepts `'#rgb[a]'`, `'#rrggbb[aa]'`,
 `[r,g,b]` or `[r,g,b,a]` on assignment. Assigning an array copies into the
 existing one, and element writes (`params.tint[3] = 0.5`) count as writes,
@@ -219,8 +227,8 @@ frame it runs) and requests a frame if the pass is enabled.
 The schema becomes, in declaration order,
 
 ```wgsl
-struct Params { strength : f32, center : vec2f, axis : vec3f,
-                rect : vec4f, tint : vec4f };
+struct Params { strength : f32, levels : i32, mono : u32,
+                center : vec2f, axis : vec3f, rect : vec4f, tint : vec4f };
 ```
 
 packed with WGSL uniform alignment (f32 4, vec2f 8, vec3f 16 with size 12,

@@ -61,12 +61,162 @@ const AXES = ['X', 'Y', 'Z', 'W']
 const prefixed = (prefix: string, input: HTMLInputElement): HTMLElement =>
   h('span', { class: 'ig' }, h('span', { class: 'pre', text: prefix }), input)
 
-/** Fill a range input's track up to its value (`--p`). */
-const fill = (r: HTMLInputElement): void => {
-  const min = Number(r.min)
-  const max = Number(r.max)
-  const p = max > min ? ((Number(r.value) - min) / (max - min)) * 100 : 0
-  r.style.setProperty('--p', `${Math.min(100, Math.max(0, p))}%`)
+/** The increment a param's slider moves in: its `step`, 1 for i32 and
+ * u32, else a round fraction of the range (as the dials pick). */
+export function stepOf(def: ParamDef, min: number, max: number): number {
+  if (def.step !== undefined && def.step > 0) {
+    return def.step
+  }
+  if (def.type === 'i32' || def.type === 'u32') {
+    return 1
+  }
+  const span = max - min
+  return span <= 2 ? 0.01 : span <= 20 ? 0.1 : 1
+}
+
+/** `v` on the grid of `step`, without float noise (0.1 + 0.2). */
+export function snap(v: number, step: number): number {
+  const decimals = Math.max(0, Math.ceil(-Math.log10(step)) + 1)
+  return Number((Math.round(v / step) * step).toFixed(Math.min(10, decimals)))
+}
+
+interface Scrub {
+  readonly el: HTMLElement
+  /** Show `v` (a typed value) without reporting it. */
+  set(v: number): void
+}
+
+/**
+ * A slider for one number, easier to steer than a range input. Dragging
+ * moves the value by the distance dragged (the track's width is the whole
+ * range), so grabbing it doesn't jump; Shift drags ten times finer. A
+ * click without a drag sets the value under the pointer. Arrow keys step
+ * (Shift: ten steps), Home and End go to the ends. While dragging,
+ * `onInput(v, false)` runs at most once a frame; `onInput(v, true)` when
+ * it ends.
+ */
+function scrub(
+  label: string,
+  min: number,
+  max: number,
+  step: number,
+  value: number,
+  onInput: (v: number, done: boolean) => void
+): Scrub {
+  const el = h('div', {
+    class: 'scrub',
+    role: 'slider',
+    tabindex: 0,
+    'aria-label': label,
+    'aria-valuemin': min,
+    'aria-valuemax': max
+  })
+  let v = value
+  const show = (x: number): void => {
+    v = x
+    const p = max > min ? ((x - min) / (max - min)) * 100 : 0
+    el.style.setProperty('--p', `${Math.min(100, Math.max(0, p))}%`)
+    el.setAttribute('aria-valuenow', String(x))
+  }
+  show(value)
+
+  // A drag: where it started, the unsnapped value it has reached, and
+  // the last pointer x. Moves under 3 px are a click.
+  let drag: {
+    id: number
+    startX: number
+    lastX: number
+    raw: number
+    moved: boolean
+    width: number
+    left: number
+  } | null = null
+  let frame = 0
+  const emitSoon = (): void => {
+    frame ||= requestAnimationFrame(() => {
+      frame = 0
+      onInput(v, false)
+    })
+  }
+  const finish = (x: number): void => {
+    cancelAnimationFrame(frame)
+    frame = 0
+    show(x)
+    onInput(x, true)
+  }
+
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) {
+      return
+    }
+    e.preventDefault()
+    el.focus()
+    el.setPointerCapture(e.pointerId)
+    const box = el.getBoundingClientRect()
+    drag = {
+      id: e.pointerId,
+      startX: e.clientX,
+      lastX: e.clientX,
+      raw: v,
+      moved: false,
+      width: Math.max(1, box.width),
+      left: box.left
+    }
+    el.classList.add('dragging')
+  })
+  el.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) {
+      return
+    }
+    if (!drag.moved && Math.abs(e.clientX - drag.startX) < 3) {
+      return
+    }
+    drag.moved = true
+    const fine = e.shiftKey ? 0.1 : 1
+    drag.raw += ((e.clientX - drag.lastX) / drag.width) * (max - min) * fine
+    drag.lastX = e.clientX
+    // Within the range, unless the value started outside it.
+    drag.raw = Math.min(Math.max(drag.raw, Math.min(min, v)), Math.max(max, v))
+    const next = snap(drag.raw, e.shiftKey ? step / 10 : step)
+    if (next !== v) {
+      show(next)
+      emitSoon()
+    }
+  })
+  const end = (e: PointerEvent): void => {
+    if (!drag || e.pointerId !== drag.id) {
+      return
+    }
+    const d = drag
+    drag = null
+    el.classList.remove('dragging')
+    if (d.moved) {
+      finish(v)
+    } else if (e.type === 'pointerup') {
+      const at = min + ((e.clientX - d.left) / d.width) * (max - min)
+      finish(snap(Math.min(max, Math.max(min, at)), step))
+    }
+  }
+  el.addEventListener('pointerup', end)
+  el.addEventListener('pointercancel', end)
+  el.addEventListener('keydown', (e) => {
+    const by = e.shiftKey ? step * 10 : step
+    const next =
+      e.key === 'ArrowRight' || e.key === 'ArrowUp'
+        ? v + by
+        : e.key === 'ArrowLeft' || e.key === 'ArrowDown'
+          ? v - by
+          : e.key === 'Home'
+            ? min
+            : e.key === 'End'
+              ? max
+              : null
+    if (next !== null) {
+      e.preventDefault()
+      finish(snap(next, step))
+    }
+  })
+  return { el, set: show }
 }
 
 /**
@@ -90,9 +240,11 @@ export function paramRow(
         ? null
         : typeof v === 'number'
           ? [v]
-          : typeof v === 'string'
-            ? hexVec(v)
-            : [...v]
+          : typeof v === 'boolean'
+            ? [v ? 1 : 0]
+            : typeof v === 'string'
+              ? hexVec(v)
+              : [...v]
     row.classList.toggle('set', v !== undefined)
     reset.hidden = v === undefined
     onChange(v, done)
@@ -113,41 +265,46 @@ export function paramRow(
   const ctl = h('div', { class: 'fc' })
   if (def.count !== undefined) {
     ctl.append(h('span', { class: 'muted', text: `${def.count} × vec4` }))
-  } else if (def.type === 'f32') {
-    const v = shown[0] ?? 0
-    const [min, max] = rangeOf(def, v)
-    const range = h('input', {
-      type: 'range',
-      class: 'slider',
-      min,
-      max,
-      step: (max - min) / 1000,
-      value: v,
+  } else if (def.type === 'bool') {
+    const toggle = h('input', {
+      type: 'checkbox',
+      class: 'switch',
       'aria-label': key
     })
+    toggle.checked = (shown[0] ?? 0) >= 0.5
+    toggle.addEventListener('change', () => change(toggle.checked, true))
+    ctl.append(toggle)
+  } else if (def.type === 'f32' || def.type === 'i32' || def.type === 'u32') {
+    const int = def.type !== 'f32'
+    const v = shown[0] ?? 0
+    const [min, max] = rangeOf(def, v)
+    const step = stepOf(def, min, max)
     const box = h('input', {
       type: 'number',
       class: 'input num',
-      step: 'any',
+      step: int ? 1 : 'any',
       value: num(v),
       'aria-label': `${key} value`
     })
-    fill(range)
-    range.addEventListener('input', () => {
-      box.value = num(Number(range.value))
-      fill(range)
-      change(Number(range.value), false)
+    const slider = scrub(key, min, max, step, v, (n, done) => {
+      box.value = num(n)
+      change(n, done)
     })
-    range.addEventListener('change', () => change(Number(range.value), true))
     box.addEventListener('change', () => {
-      const n = Number(box.value)
-      if (Number.isFinite(n)) {
-        range.value = String(n)
-        fill(range)
+      const raw = Number(box.value)
+      if (Number.isFinite(raw)) {
+        const n =
+          def.type === 'u32'
+            ? Math.max(0, Math.round(raw))
+            : int
+              ? Math.round(raw)
+              : raw
+        box.value = num(n)
+        slider.set(n)
         change(n, true)
       }
     })
-    ctl.append(range, box)
+    ctl.append(slider.el, box)
   } else if (def.type === 'color') {
     const { rgb, a } = toHex(shown)
     const pick = h('input', {
@@ -192,7 +349,7 @@ export function paramRow(
     alpha.addEventListener('change', () => emit(true))
     ctl.append(pick, hex, prefixed('α', alpha))
   } else {
-    const n = { vec2: 2, vec3: 3, vec4: 4 }[def.type]
+    const n = def.type === 'vec2' ? 2 : def.type === 'vec3' ? 3 : 4
     const boxes = Array.from({ length: n }, (_, i) =>
       h('input', {
         type: 'number',
@@ -231,9 +388,11 @@ export function paramRow(
       const vec =
         typeof v === 'number'
           ? [v]
-          : Array.isArray(v) || ArrayBuffer.isView(v)
-            ? Array.from(v as ArrayLike<number>)
-            : null
+          : typeof v === 'boolean'
+            ? [v ? 1 : 0]
+            : Array.isArray(v) || ArrayBuffer.isView(v)
+              ? Array.from(v as ArrayLike<number>)
+              : null
       const same =
         !!vec &&
         !!cur &&

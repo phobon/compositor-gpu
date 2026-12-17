@@ -56,3 +56,31 @@ test('count needs a vec4', () => {
     createParams({ x: { type: 'f32', default: 0, count: 2 } }, () => {})
   )
 })
+
+test('i32, u32 and bool pack as integers and round on write', () => {
+  const b = createParams(
+    {
+      n: { type: 'i32', default: -3 },
+      u: { type: 'u32', default: 7 },
+      on: { type: 'bool', default: true },
+      f: { type: 'f32', default: 0.5 }
+    },
+    () => {}
+  )
+  assert.match(b.wgsl, /n\s*:\s*i32/)
+  assert.match(b.wgsl, /on\s*:\s*u32/)
+  const v = b.values
+  assert.equal(v.on, true)
+  const ints = () => new Int32Array(b.pack().buffer)
+  assert.deepEqual(Array.from(ints().slice(0, 3)), [-3, 7, 1])
+  assert.equal(b.pack()[3], 0.5)
+  // A slider or tween writes fractions: ints round, u32 stops at 0, a
+  // number flips a bool at 0.5.
+  v.n = 2.6
+  v.u = -4
+  ;(v as Record<string, unknown>).on = 0.4
+  assert.deepEqual([v.n, v.u, v.on], [3, 0, false])
+  assert.deepEqual(Array.from(ints().slice(0, 3)), [3, 0, 0])
+  v.on = true
+  assert.equal(ints()[2], 1)
+})

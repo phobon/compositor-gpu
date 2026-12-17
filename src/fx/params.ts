@@ -5,16 +5,26 @@ import { floatOffsets, structWgsl } from '../gpu/schema'
 // `struct Params` it implies (a TypeGPU d.struct), and a Float32Array
 // packed in that struct's uniform layout. See src/fx/README.md.
 
-export type ParamType = 'f32' | 'vec2' | 'vec3' | 'vec4' | 'color'
+export type ParamType =
+  | 'f32'
+  | 'i32'
+  | 'u32'
+  | 'bool'
+  | 'vec2'
+  | 'vec3'
+  | 'vec4'
+  | 'color'
 
 export interface ParamDef {
   type: ParamType
-  /** A number for f32; an array for vectors; '#rrggbb[aa]' or [r,g,b,a]
-   * for colour. */
-  default: number | readonly number[] | string
+  /** A number for f32, i32 and u32; true or false for bool; an array for
+   * vectors; '#rrggbb[aa]' or [r,g,b,a] for colour. */
+  default: number | boolean | readonly number[] | string
   /** Metadata for UIs; writes are not clamped. */
   min?: number
   max?: number
+  /** For UIs: the increment a slider moves in (i32 and u32: 1). */
+  step?: number
   /** 'vec4' only: an array of this many vec4s (`array<vec4f, count>`,
    * indexable in WGSL), its value one flat array of 4 × count floats; a
    * 4-float default fills every element. For tables (a preset's pairs). */
@@ -30,10 +40,12 @@ export type ParamValues<S extends ParamSchema> = {
   -readonly [K in keyof S]: ParamValue<S[K]['type']>
 }
 
-/** number for f32, number[] otherwise (both for the ParamType union). */
-export type ParamValue<T extends ParamType> = T extends 'f32'
+/** number for f32, i32 and u32, boolean for bool, number[] otherwise. */
+export type ParamValue<T extends ParamType> = T extends 'f32' | 'i32' | 'u32'
   ? number
-  : number[]
+  : T extends 'bool'
+    ? boolean
+    : number[]
 
 interface Field {
   name: string
@@ -46,8 +58,12 @@ interface Field {
   count: number
 }
 
+// bool is a u32 (0 or 1): WGSL has no bool in uniform buffers.
 const SCHEMA: Record<ParamType, d.AnyWgslData> = {
   f32: d.f32,
+  i32: d.i32,
+  u32: d.u32,
+  bool: d.u32,
   vec2: d.vec2f,
   vec3: d.vec3f,
   vec4: d.vec4f,
@@ -55,6 +71,9 @@ const SCHEMA: Record<ParamType, d.AnyWgslData> = {
 }
 const COMPONENTS: Record<ParamType, number> = {
   f32: 1,
+  i32: 1,
+  u32: 1,
+  bool: 1,
   vec2: 2,
   vec3: 3,
   vec4: 4,
@@ -82,8 +101,27 @@ export function parseHex(hex: string): number[] | null {
   return out
 }
 
+/** A scalar as its type stores it: ints rounded (u32 not below 0), bool
+ * as 1 or 0 (a number counts as true from 0.5, so a tween flips half
+ * way). */
+function scalar(type: ParamType, v: number): number {
+  switch (type) {
+    case 'i32':
+      return Math.round(v)
+    case 'u32':
+      return Math.max(0, Math.round(v))
+    case 'bool':
+      return v >= 0.5 ? 1 : 0
+    default:
+      return v
+  }
+}
+
 function toComponents(type: ParamType, v: unknown, count = 1): number[] | null {
   const n = COMPONENTS[type] * count
+  if (typeof v === 'boolean') {
+    return n === 1 ? [v ? 1 : 0] : null
+  }
   if (count > 1 && Array.isArray(v) && v.length === COMPONENTS[type]) {
     // One element's default, repeated.
     return Array.from({ length: n }, (_, i) => Number(v[i % v.length]))
@@ -92,7 +130,7 @@ function toComponents(type: ParamType, v: unknown, count = 1): number[] | null {
     return parseHex(v)
   }
   if (typeof v === 'number') {
-    return n === 1 ? [v] : null
+    return n === 1 ? [scalar(type, v)] : null
   }
   if (Array.isArray(v) || ArrayBuffer.isView(v)) {
     const a = Array.from(v as ArrayLike<number>, Number)
@@ -164,6 +202,9 @@ export function createParams<S extends ParamSchema>(
   // buffer.
   const byteSize = Math.max(16, Math.ceil(d.sizeOf(struct) / 16) * 16)
   const data = new Float32Array(byteSize / 4)
+  // i32, u32 and bool fields are written as integers into the same bytes.
+  const ints = new Int32Array(data.buffer)
+  const uints = new Uint32Array(data.buffer)
   const wgsl = structWgsl(struct)
 
   const block = {
@@ -177,7 +218,13 @@ export function createParams<S extends ParamSchema>(
         for (const f of fields) {
           const v = store[f.name]
           if (typeof v === 'number') {
-            data[f.offset] = v
+            if (f.type === 'i32') {
+              ints[f.offset] = v
+            } else if (f.type === 'u32' || f.type === 'bool') {
+              uints[f.offset] = v
+            } else {
+              data[f.offset] = v
+            }
           } else if (v) {
             for (let i = 0; i < f.n; i++) {
               data[f.offset + i] = v.raw[i] ?? 0
@@ -241,6 +288,9 @@ export function createParams<S extends ParamSchema>(
     get(_t, key) {
       if (typeof key === 'string' && byName.has(key)) {
         const v = store[key]
+        if (byName.get(key)?.type === 'bool') {
+          return v === 1
+        }
         return typeof v === 'number' ? v : v?.proxy
       }
       return extra[key]

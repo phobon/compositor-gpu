@@ -22,9 +22,11 @@ import type { EditSession, Target } from './session'
 const toVec = (v: unknown): number[] | null =>
   typeof v === 'number'
     ? [v]
-    : Array.isArray(v) || ArrayBuffer.isView(v)
-      ? Array.from(v as ArrayLike<number>)
-      : null
+    : typeof v === 'boolean'
+      ? [v ? 1 : 0]
+      : Array.isArray(v) || ArrayBuffer.isView(v)
+        ? Array.from(v as ArrayLike<number>)
+        : null
 
 /** A param row's live readout. */
 export interface LiveRow {

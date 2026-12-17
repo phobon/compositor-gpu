@@ -13,7 +13,7 @@ export type Match = { fx: string } | { selector: string }
 
 /** A number, an array for vectors and colours, or a '#rrggbb[aa]'
  * colour. */
-export type ParamInput = number | readonly number[] | string
+export type ParamInput = number | boolean | readonly number[] | string
 
 export type ParamInputs = Readonly<Record<string, ParamInput>>
 
@@ -188,6 +188,9 @@ const toVec = (v: unknown): number[] | null => {
   if (typeof v === 'number') {
     return [v]
   }
+  if (typeof v === 'boolean') {
+    return [v ? 1 : 0]
+  }
   if (Array.isArray(v) || ArrayBuffer.isView(v)) {
     return Array.from(v as ArrayLike<number>)
   }
@@ -300,7 +303,8 @@ export function applyConfig(
 
   const write = (inst: Instance, key: string, v: number[]): void => {
     const t = inst.entry.def.schema[key]?.type
-    inst.handle.params[key] = t === 'f32' ? (v[0] ?? 0) : v
+    const scalar = t === 'f32' || t === 'i32' || t === 'u32' || t === 'bool'
+    inst.handle.params[key] = scalar ? (v[0] ?? 0) : v
   }
   const currentVec = (inst: Instance, key: string): number[] =>
     toVec(inst.anim.value(key)) ??

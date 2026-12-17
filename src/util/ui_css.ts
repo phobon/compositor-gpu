@@ -121,6 +121,24 @@ input[type="number"]::-webkit-inner-spin-button { display: none; }
 .slider:focus-visible::-webkit-slider-thumb {
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25), 0 0 0 4px var(--brand-soft); }
 
+/* A drag slider (editor/form.ts scrub): a 24 px tall hit area, the
+   track a 4 px bar with the value as a fill and a 12 px thumb. Dragging
+   moves by the distance dragged, so it never jumps under the pointer. */
+.scrub { position: relative; flex: 1; min-width: 40px; height: 24px;
+  border-radius: var(--r-sm); cursor: ew-resize; touch-action: none;
+  outline: none; --p: 0%; }
+.scrub::before { content: ''; position: absolute; left: 0; right: 0; top: 10px;
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--brand) var(--p), var(--muted-2) var(--p)); }
+.scrub::after { content: ''; position: absolute; top: 6px; left: var(--p);
+  width: 12px; height: 12px; margin-left: -6px; border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25), 0 1px 3px rgb(0 0 0 / 0.4);
+  transition: box-shadow 120ms ease-out, scale 120ms ease-out; }
+.scrub:hover::after, .scrub.dragging::after { scale: 1.15; }
+.scrub:focus-visible::after {
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25), 0 0 0 4px var(--brand-soft); }
+
 .swatch { appearance: none; flex: none; width: 28px; height: 28px; padding: 3px;
   border: 0; border-radius: var(--r-sm); background: rgb(0 0 0 / 0.2);
   box-shadow: inset 0 0 0 1px var(--input); cursor: pointer; }
@@ -142,7 +160,7 @@ input[type="number"]::-webkit-inner-spin-button { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .btn, .tab, .switch, .switch::after, input[type="checkbox"],
   input[type="checkbox"]::after, .input, .select, select,
-  .slider::-webkit-slider-thumb { transition: none; }
+  .slider::-webkit-slider-thumb, .scrub::after { transition: none; }
   .btn:active:not([disabled]) { scale: none; }
 }
 `

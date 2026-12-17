@@ -42,6 +42,10 @@ export const Quad = d
 
 const PARAM_TYPES = {
   f32: d.f32,
+  i32: d.i32,
+  u32: d.u32,
+  // A u32, 0 or 1 (no bool in uniform buffers): `P.flag.$ !== 0`.
+  bool: d.u32,
   vec2: d.vec2f,
   vec3: d.vec3f,
   vec4: d.vec4f,

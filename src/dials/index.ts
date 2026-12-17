@@ -382,6 +382,9 @@ function controls(path: string, def: DialDef): [string, unknown][] {
       return typeof def.default === 'string'
         ? [[path, { type: 'color', default: def.default }]]
         : []
+    case 'bool':
+      // A boolean value is a toggle in DialKit.
+      return [[path, Boolean(def.default)]]
     case 'f32':
     case 'i32':
     case 'u32':
