@@ -38,9 +38,12 @@ export function mul3(a: Mat3, b: Mat3): Mat3 {
 }
 
 /** `m` flattened into its parent's plane (`transform-style: flat`): the
- * z of everything it maps is dropped. */
+ * z of everything it maps is dropped, and its own depth axis becomes the
+ * parent's (the plane's normal), scaled by its area scale, so a flattened
+ * element still has a direction to extrude along. */
 export function flatten3(m: Mat3): Mat3 {
-  return [m[0], m[1], 0, m[3], m[4], 0, m[6], m[7], 0]
+  const s = Math.sqrt(Math.abs(m[0] * m[4] - m[1] * m[3]))
+  return [m[0], m[1], 0, m[3], m[4], 0, 0, 0, s]
 }
 
 /** `m` applied to the direction (x, y, z). */

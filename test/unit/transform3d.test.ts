@@ -76,7 +76,7 @@ test('own transform is rotate · scale · transform', () => {
   assert.equal(ownLinear3({ transform: 'none' }), null)
 })
 
-test('a flat parent drops depth only under a transform above it', () => {
+test('a flat parent flattens only under a transform above it', () => {
   const tilt = parseTransform3(rotX(60)) as Mat3
   const turn = parseRotate3('30deg') as Mat3
   // A tilted plate in a flat page: the flattening is only the projection
@@ -93,9 +93,10 @@ test('a flat parent drops depth only under a transform above it', () => {
     { own: tilt, preserve3d: false },
     { own: turn, preserve3d: false }
   ])
-  const z = apply3(flat, 0, 0, 1)
-  near(z, apply3(turn, 0, -Math.sin(rad(60)), 0))
-  assert.equal(z[2], 0)
+  // Its x and y lie in the parent's plane (foreshortened by the tilt),
+  // its depth axis is the parent's normal, scaled by sqrt(area).
+  near(apply3(flat, 0, 1, 0), apply3(turn, 0, Math.cos(rad(60)), 0))
+  near(apply3(flat, 0, 0, 1), [0, 0, Math.sqrt(Math.cos(rad(60)))])
   // The same parent preserving 3D: no flattening.
   const deep = chainLinear3([
     { own: tilt, preserve3d: false },
