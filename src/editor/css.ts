@@ -24,28 +24,48 @@ ${GLYPH_CSS}
 .ed.preview .catch { display: none; }
 .box { position: fixed; z-index: 2147483647; pointer-events: none;
   border-radius: 4px; }
-.box span { position: absolute; left: -1px; top: -21px; white-space: nowrap;
-  padding: 2px 6px; border-radius: 4px; font: 500 11px/14px var(--mono); }
-.box.hover { box-shadow: inset 0 0 0 1.5px var(--brand);
-  background: rgb(139 124 246 / 0.08); }
-.box.hover span { background: var(--brand); color: #fff; }
-.box.sel { box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6), inset 0 0 0 2px var(--brand),
-  inset 0 0 0 3px rgb(255 255 255 / 0.45); }
-.box.sel span { background: #fff; color: #2a2150;
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25), 0 2px 6px rgb(0 0 0 / 0.35); }
-.box.lin span { top: 4px; left: 4px; }
-.box.sel.pulse { animation: selpulse 500ms cubic-bezier(0.2, 0, 0, 1); }
+.box .tag { position: absolute; left: -2px; top: -24px; white-space: nowrap;
+  padding: 3px 7px; border-radius: 5px; font: 600 11px/14px var(--mono); }
+.box.lin .tag { top: 6px; left: 6px; }
+/* Hover: a thin line, nothing more. */
+.box.hover { box-shadow: inset 0 0 0 1px rgb(139 124 246 / 0.9); }
+.box.hover .tag { background: rgb(139 124 246 / 0.85); color: #fff; font-weight: 500; }
+/* Selection: a solid frame with a halo, corner handles, a filled name
+   tag and the size. */
+.box.sel { box-shadow: inset 0 0 0 2px var(--brand), 0 0 0 1px rgb(255 255 255 / 0.55),
+  0 0 0 3px rgb(0 0 0 / 0.35); }
+.box.sel .tag { background: var(--brand); color: #fff;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.4); }
+.box .size { position: absolute; left: 50%; bottom: -24px; translate: -50% 0;
+  white-space: nowrap; padding: 2px 6px; border-radius: 4px; background: var(--brand);
+  color: #fff; font: 500 10.5px/14px var(--mono); }
+.box.sel.small .size { display: none; }
+.box .hd { position: absolute; width: 8px; height: 8px; border-radius: 2px;
+  background: #fff; box-shadow: inset 0 0 0 1.5px var(--brand), 0 1px 3px rgb(0 0 0 / 0.4); }
+.box .hd.tl { left: -3px; top: -3px; }
+.box .hd.tr { right: -3px; top: -3px; }
+.box .hd.bl { left: -3px; bottom: -3px; }
+.box .hd.br { right: -3px; bottom: -3px; }
+.box.sel.pulse { animation: selpulse 450ms cubic-bezier(0.2, 0, 0, 1); }
 @keyframes selpulse {
-  from { outline: 2px solid rgb(139 124 246 / 0.9); outline-offset: 12px; }
+  from { outline: 2px solid rgb(139 124 246 / 0.9); outline-offset: 10px; }
   to { outline: 2px solid rgb(139 124 246 / 0); outline-offset: 0; }
 }
-.spot { position: fixed; z-index: 2147483647; inset: 0; pointer-events: none; opacity: 0; }
-.spot > div { position: absolute; background: rgb(0 0 0 / 0.5); }
-.spot.on { animation: spot 1400ms ease-out forwards; }
-@keyframes spot { 0%, 30% { opacity: 1; } 100% { opacity: 0; } }
+/* The dimming outside the selection. */
+.spot { position: fixed; z-index: 2147483647; inset: 0; width: 100vw; height: 100vh;
+  pointer-events: none; }
+.spot path { fill: rgb(6 6 9 / 0.55); }
+.spot.fade { animation: spotin 220ms ease-out; }
+@keyframes spotin { from { opacity: 0; } }
 .ed.preview .spot, .ed.comparing .spot { display: none; }
-.box.mark { box-shadow: inset 0 0 0 1px rgb(139 124 246 / 0.45);
-  background-image: linear-gradient(rgb(139 124 246 / 0.04), rgb(139 124 246 / 0.04)); }
+/* Elements with effects: a faint dashed line. */
+.box.mark { outline: 1px dashed rgb(139 124 246 / 0.5); outline-offset: -1px; }
+.offchip { position: fixed; z-index: 2147483647; left: var(--mid); top: 54px;
+  translate: -50% 0; display: inline-flex; align-items: center; gap: 6px; height: 28px;
+  padding: 0 12px; border: 0; border-radius: 999px; background: var(--brand); color: #fff;
+  font: 500 12px var(--mono); cursor: pointer; box-shadow: 0 4px 14px rgb(0 0 0 / 0.45); }
+.offchip.below { top: auto; bottom: 16px; }
+.offchip[hidden] { display: none; }
 .ed.preview .box.hover, .ed.preview .box.mark { display: none; }
 
 .badge { display: inline-flex; align-items: center; height: 20px; padding: 0 6px;
@@ -345,7 +365,7 @@ ${GLYPH_CSS}
 @media (prefers-reduced-motion: reduce) {
   .btn, .tab, .switch, .switch::after, .input, .select, .slider::-webkit-slider-thumb,
   .sh > .i-chevronRight, .trig > summary > .i-chevronRight, .tw .i { transition: none; }
-  .box.sel.pulse { animation: none; }
+  .box.sel.pulse, .spot.fade { animation: none; }
   .btn:active:not([disabled]) { scale: none; }
 }
 `

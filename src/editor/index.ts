@@ -115,6 +115,39 @@ const KIND_ICON: Record<Kind, IconName> = {
   group: 'kGroup'
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg'
+const DIM_KEY = 'compositor-gpu:edit-dim'
+
+/** A selection frame: the name tag, the size, four corner handles. */
+const selFrame = (): HTMLElement =>
+  h(
+    'div',
+    { class: 'box sel' },
+    h('span', { class: 'tag' }),
+    h('span', { class: 'size' }),
+    h('i', { class: 'hd tl' }),
+    h('i', { class: 'hd tr' }),
+    h('i', { class: 'hd bl' }),
+    h('i', { class: 'hd br' })
+  )
+
+/** A rounded rect as a subpath (a hole in the dimming). */
+function holePath(
+  x: number,
+  y: number,
+  w: number,
+  hh: number,
+  radius: number
+): string {
+  const r = Math.max(0, Math.min(radius, w / 2, hh / 2))
+  return (
+    `M${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}` +
+    `V${y + hh - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + hh}` +
+    `H${x + r}A${r} ${r} 0 0 1 ${x} ${y + hh - r}` +
+    `V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`
+  )
+}
+
 const docOrder = (a: Element, b: Element): number =>
   a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
 
@@ -207,19 +240,20 @@ class OnPageEditor implements Editor {
   private readonly host = document.createElement('div')
   private readonly ui = h('div', { class: 'ed' })
   private readonly catcher = h('div', { class: 'catch' })
-  private readonly hoverBox = h('div', { class: 'box hover' }, h('span'))
-  private readonly selBox = h('div', { class: 'box sel' }, h('span'))
-  /** Outlines for the selection's other elements. */
-  private readonly selMore = h('div')
-  /** Dims the page around a new selection for a moment. */
-  private readonly spot = h(
+  private readonly hoverBox = h(
     'div',
-    { class: 'spot' },
-    h('div'),
-    h('div'),
-    h('div'),
-    h('div')
+    { class: 'box hover' },
+    h('span', { class: 'tag' })
   )
+  private readonly selBox = selFrame()
+  /** Frames for the selection's other elements. */
+  private readonly selMore = h('div')
+  /** Dims the page outside the selection (a path with a hole per
+   * selected element). */
+  private readonly spot = document.createElementNS(SVG_NS, 'svg')
+  private readonly spotPath = document.createElementNS(SVG_NS, 'path')
+  /** Points to a selection scrolled out of view. */
+  private readonly offChip = h('button', { class: 'offchip', type: 'button' })
   private readonly marks = h('div')
   private readonly toolbar = h('div', { class: 'toolbar' })
   private readonly selectBtn = h(
@@ -427,6 +461,14 @@ class OnPageEditor implements Editor {
       el.hidden = true
     }
     this.selBox.hidden = true
+    this.spot.setAttribute('class', 'spot')
+    this.spotPath.setAttribute('fill-rule', 'evenodd')
+    this.spot.append(this.spotPath)
+    this.offChip.hidden = true
+    this.offChip.addEventListener('click', () => {
+      const el = isEl(this.sel) ? this.sel.el : null
+      el?.scrollIntoView({ block: 'center', inline: 'center' })
+    })
     this.buildToolbar()
     this.buildTree()
     this.insp.append(this.pop)
@@ -463,6 +505,7 @@ class OnPageEditor implements Editor {
       this.hoverBox,
       this.selMore,
       this.selBox,
+      this.offChip,
       this.tree,
       this.insp,
       this.toolbar,
@@ -1029,6 +1072,21 @@ class OnPageEditor implements Editor {
       this.s.autoReplay = !this.s.autoReplay
       this.menu.hidden = true
     })
+    const dim = h(
+      'button',
+      {
+        type: 'button',
+        role: 'menuitemcheckbox',
+        'aria-checked': this.dimSel
+      },
+      this.dimSel ? icon('check', 14) : h('span', { class: 'i' }),
+      h('span', { text: 'Dim around the selection' }),
+      h('span', { class: 'hint', text: 'D' })
+    )
+    dim.addEventListener('click', () => {
+      this.menu.hidden = true
+      this.dimSel = !this.dimSel
+    })
     const viewItem = (
       view: PageView,
       text: string,
@@ -1079,6 +1137,7 @@ class OnPageEditor implements Editor {
       h('div', { class: 'msep' }),
       h('div', { class: 'mlabel', text: 'Preview' }),
       replay,
+      dim,
       h('div', { class: 'msep' }),
       h('div', { class: 'mlabel', text: 'Page' }),
       ...views,
@@ -1270,6 +1329,8 @@ class OnPageEditor implements Editor {
         this.spaceHeld = true
         this.setPreview(true)
       }
+    } else if (k === 'd' && !mod && !e.altKey && !e.shiftKey) {
+      this.dimSel = !this.dimSel
     } else if (e.key === '[' && this.hovered) {
       this.step(1)
     } else if (e.key === ']' && this.hovered) {
@@ -1381,22 +1442,34 @@ class OnPageEditor implements Editor {
       width: `${r.width + 4}px`,
       height: `${r.height + 4}px`
     })
-    if (text !== undefined && box.firstElementChild) {
-      box.firstElementChild.textContent = text
+    const tag = box.querySelector('.tag')
+    if (text !== undefined && tag) {
+      tag.textContent = text
       // Under the bar: the label goes inside the box.
-      box.classList.toggle('lin', r.top - 22 < BAR)
+      box.classList.toggle('lin', r.top - 24 < BAR)
+    }
+    const size = box.querySelector('.size')
+    if (size) {
+      // The element's own CSS size (unscaled in the fitted view).
+      const he = el as HTMLElement
+      const w = he.offsetWidth ?? r.width
+      const hh = he.offsetHeight ?? r.height
+      size.textContent = `${Math.round(w)} × ${Math.round(hh)}`
+      box.classList.toggle('small', r.width < 72 || r.height < 28)
     }
     box.hidden = false
   }
 
-  /** Dashed outlines on the elements that carry config effects. */
+  /** Faint outlines on the elements that carry config effects (not
+   * the selected ones, which have frames). */
   private placeMarks(): void {
+    const sel = new Set(this.selected())
     const els = [
       ...new Set(
         this.s
           .instances()
           .map((i) => i.el)
-          .filter((el): el is Element => el !== null)
+          .filter((el): el is Element => el !== null && !sel.has(el))
       )
     ]
     while (this.marks.children.length < els.length) {
@@ -1426,17 +1499,35 @@ class OnPageEditor implements Editor {
     }
   }
 
-  /** A pulse on the selection's outline and a moment of dimming around
-   * it, so a new selection is easy to find. */
+  /** A pulse on a new selection's frame, and the dimming fading in. */
   private flash(): void {
     for (const [n, cls] of [
       [this.selBox, 'pulse'],
-      [this.spot, 'on']
+      [this.spot, 'fade']
     ] as const) {
       n.classList.remove(cls)
-      void n.offsetWidth
+      void (n as HTMLElement).getBoundingClientRect()
       n.classList.add(cls)
     }
+  }
+
+  /** Dim the page outside the selection (D). */
+  private get dimSel(): boolean {
+    try {
+      return localStorage.getItem(DIM_KEY) !== '0'
+    } catch {
+      return true
+    }
+  }
+
+  private set dimSel(on: boolean) {
+    try {
+      localStorage.setItem(DIM_KEY, on ? '1' : '0')
+    } catch {
+      // Storage blocked.
+    }
+    this.placeSelection()
+    this.say(on ? 'Dimming around the selection.' : 'Not dimming.')
   }
 
   /** The selected elements (none for the page). */
@@ -1490,7 +1581,7 @@ class OnPageEditor implements Editor {
     this.place(this.selBox, el, el ? describe(el) : undefined)
     const more = isEl(this.sel) ? (this.sel.more ?? []) : []
     while (this.selMore.children.length < more.length) {
-      this.selMore.append(h('div', { class: 'box sel' }, h('span')))
+      this.selMore.append(selFrame())
     }
     while (this.selMore.children.length > more.length) {
       this.selMore.lastElementChild?.remove()
@@ -1498,28 +1589,42 @@ class OnPageEditor implements Editor {
     more.forEach((m, i) => {
       this.place(this.selMore.children[i] as HTMLElement, m, describe(m))
     })
-    // The dimming: four rects around a hole over the selection (a
-    // clip-path over a WebGPU canvas didn't always paint).
+    // The dimming: the viewport, less a rounded hole per selected
+    // element (an even-odd path).
+    const all = this.selected().filter((e) => e.isConnected)
+    if (all.length && this.dimSel) {
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      let d = `M0 0H${vw}V${vh}H0Z`
+      for (const e of all) {
+        const r = e.getBoundingClientRect()
+        const scale = r.width / ((e as HTMLElement).offsetWidth || r.width || 1)
+        d += holePath(
+          r.left - 3,
+          r.top - 3,
+          r.width + 6,
+          r.height + 6,
+          px(getComputedStyle(e).borderTopLeftRadius) * scale + 3
+        )
+      }
+      this.spot.setAttribute('viewBox', `0 0 ${vw} ${vh}`)
+      this.spotPath.setAttribute('d', d)
+      this.spot.style.display = ''
+    } else {
+      this.spot.style.display = 'none'
+    }
+    // Scrolled out of view: a chip at that edge leads back to it.
     if (el?.isConnected) {
       const r = el.getBoundingClientRect()
-      const l = Math.max(0, r.left - 2)
-      const t = Math.max(0, r.top - 2)
-      const rr = r.right + 2
-      const b = r.bottom + 2
-      const rects = [
-        { left: '0', top: '0', right: '0', height: `${t}px` },
-        { left: '0', top: `${b}px`, right: '0', bottom: '0' },
-        { left: '0', top: `${t}px`, width: `${l}px`, height: `${b - t}px` },
-        { left: `${rr}px`, top: `${t}px`, right: '0', height: `${b - t}px` }
-      ]
-      rects.forEach((s, i) => {
-        const d = this.spot.children[i] as HTMLElement
-        d.style.cssText = ''
-        Object.assign(d.style, s)
-      })
-      this.spot.hidden = false
+      const above = r.bottom < BAR + 8
+      const below = r.top > window.innerHeight - 8
+      this.offChip.hidden = !(above || below)
+      if (above || below) {
+        this.offChip.textContent = `${above ? '↑' : '↓'} ${describe(el, 32)}`
+        this.offChip.classList.toggle('below', below)
+      }
     } else {
-      this.spot.hidden = true
+      this.offChip.hidden = true
     }
   }
 

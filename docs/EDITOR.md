@@ -546,6 +546,25 @@ which element; effects should find elements by names in the markup.
   files (the tiles are in `routes/index.tsx`) are tagged before
   TanStack Router splits them.
 
+## Deviations (E10): the selection stands out
+
+Asked for by Ben 2026-12-17 ("just a thicker outline"):
+
+- While something is selected the page stays dimmed outside it: an
+  even-odd SVG path over the viewport with a hole per selected element,
+  rounded to its border radius (scaled in the fitted view); it fades in
+  on a new selection. `D` or the menu (Dim around the selection,
+  `compositor-gpu:edit-dim`) turns it off. Not in Preview or Compare.
+  (E7's one-second dim with four rects is gone.)
+- The frame: a 2 px outline with a light and a dark halo, four corner
+  handles, a filled name tag ("Image · gravitics") and the element's
+  CSS size under it ("220 × 220", hidden on small elements); a pulse
+  outward on select.
+- Hover is a 1 px line with a lighter tag and no fill; elements with
+  effects carry a faint dashed line, not on the selected ones.
+- A selection scrolled out of view gets a chip at that edge ("↑ Image ·
+  gravitics") that scrolls back to it.
+
 ## Open questions
 
 - Several region passes on one element (a blur and a reveal on the
