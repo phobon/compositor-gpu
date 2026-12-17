@@ -52,6 +52,7 @@ ${GLYPH_CSS}
   border-radius: var(--r-sm); background: var(--muted); color: var(--fg-2);
   font-size: 11px; font-weight: 500; white-space: nowrap; }
 .badge.warn { background: rgb(242 184 75 / 0.14); color: var(--warn); }
+.badge.ok { background: rgb(63 191 127 / 0.14); color: var(--ok); }
 .code { display: inline-block; max-width: 100%; padding: 3px 6px;
   border-radius: 4px; background: var(--muted); font: 11px/1.35 var(--mono);
   color: var(--fg-2); word-break: break-all; }
@@ -197,8 +198,8 @@ ${GLYPH_CSS}
 .tsearch .input { flex: 1; min-width: 0; }
 .tlist { flex: 1; overflow: auto; padding: 6px; overscroll-behavior: contain;
   scrollbar-width: thin; scrollbar-color: var(--muted-2) transparent; }
-.trow { display: flex; align-items: center; gap: 4px; height: 28px;
-  padding: 0 6px 0 calc(4px + var(--d, 0) * 12px); border-radius: var(--r-sm);
+.trow { display: flex; align-items: center; gap: 6px; height: 28px;
+  padding: 0 6px 0 8px; border-radius: var(--r-sm);
   cursor: pointer; color: var(--fg-2); user-select: none; }
 .trow:hover { background: var(--hover); color: var(--fg); }
 .trow[aria-selected="true"] { background: rgb(139 124 246 / 0.16); color: var(--fg);
@@ -206,14 +207,25 @@ ${GLYPH_CSS}
 .trow.dim .tl { color: var(--muted-fg); }
 .trow.page { margin-bottom: 4px; }
 .trow.page .tl { font-family: inherit; font-weight: 500; color: var(--fg-2); }
-.trow > .i { flex: none; color: var(--brand); }
 .tw { flex: none; display: grid; place-items: center; width: 16px; height: 16px;
   border-radius: 3px; color: var(--muted-fg); }
 .tw:not(:empty):hover { background: var(--hover); color: var(--fg); }
 .tw .i { transition: rotate 150ms ease-out; }
 .trow[aria-expanded="true"] .tw .i { rotate: 90deg; }
+.tk { flex: none; color: var(--fg); font-weight: 500; }
 .tl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font: 11.5px var(--mono); }
+  color: var(--muted-fg); }
+.trow > .i { flex: none; color: var(--muted-fg); }
+.trow[aria-selected="true"] > .i { color: var(--brand); }
+.trow.dim .tk { color: var(--fg-2); }
+.tgroup { appearance: none; display: flex; align-items: center; gap: 6px; width: 100%;
+  height: 28px; margin-top: 8px; padding: 0 6px; border: 0; border-radius: var(--r-sm);
+  background: none; color: var(--muted-fg); font-size: 11px; font-weight: 500;
+  text-transform: uppercase; letter-spacing: 0.04em; cursor: pointer; }
+.tgroup:hover { background: var(--hover); color: var(--fg-2); }
+.tgroup .i { transition: rotate 150ms ease-out; }
+.tgroup[aria-expanded="true"] .i { rotate: 90deg; }
+.tgroup .muted { margin-left: auto; text-transform: none; letter-spacing: 0; }
 .tc { display: flex; gap: 4px; flex: none; margin-left: auto; }
 .tc .badge { height: 18px; padding: 0 5px; font-size: 10.5px; }
 .tc { align-items: center; }

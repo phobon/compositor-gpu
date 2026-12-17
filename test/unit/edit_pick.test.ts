@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  keyedSelector,
   labelOf,
   type PickNode,
   selectorFor,
@@ -131,7 +132,10 @@ test('a data-fx name several elements share is pinned by position', () => {
   assert.equal(sel, 'li[data-fx="tile-a"]:nth-of-type(3) > a.grid > img.cover')
   assert.equal(count(sel), 1)
   // Like it: every tile's image.
-  assert.equal(similarSelector(img, count), '[data-fx="tile-a"] > a.grid > img.cover')
+  assert.equal(
+    similarSelector(img, count),
+    '[data-fx="tile-a"] > a.grid > img.cover'
+  )
   assert.equal(count('[data-fx="tile-a"] > a.grid > img.cover'), 2)
   // The shared name itself.
   assert.equal(similarSelector(tiles[0] as N, count), '[data-fx="tile-a"]')
@@ -169,4 +173,30 @@ test('suggested names and labels', () => {
     'img[data-fx=photo]'
   )
   assert.ok(labelOf(new N('DIV', 'x'.repeat(80)), 20).length <= 20)
+})
+
+test('list items are matched by what is unique in them', () => {
+  // Tiles from one line of JSX: same name, different images.
+  const tile = (src: string): N =>
+    new N('LI', '', [], { 'data-fx': 'tile' }).add(
+      new N('SECTION', '', ['card']).add(new N('IMG', '', [], { src }))
+    )
+  const tiles = [tile('/a.jpg'), tile('/b.jpg')]
+  new N('BODY').add(new N('UL').add(...tiles))
+  // A count that knows exactly the selectors the test expects.
+  const known: Record<string, number> = {
+    'img[src="/b.jpg"]': 1,
+    '[data-fx="tile"]': 2,
+    'section.card:has(img[src="/b.jpg"])': 1
+  }
+  const count = (s: string): number => known[s] ?? 0
+  const sec = (tiles[1] as N).children[0] as N
+  const img = sec.children[0] as N
+  assert.equal(keyedSelector(img, count), 'img[src="/b.jpg"]')
+  assert.equal(keyedSelector(sec, count), 'section.card:has(img[src="/b.jpg"])')
+  // Nothing unique: null (positions next).
+  assert.equal(
+    keyedSelector(tiles[0] as N, () => 2),
+    null
+  )
 })

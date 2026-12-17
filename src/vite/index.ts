@@ -1,10 +1,17 @@
 /// <reference types="node" />
+import { readFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isAbsolute, relative, resolve } from 'node:path'
-import type { Plugin, ViteDevServer } from 'vite'
+import { type Plugin, parseAst, type ViteDevServer } from 'vite'
 import { parseConfig } from '../editor/file'
-import { CONFIG_ENDPOINT, CONFIG_HEADER, type ConfigReply } from './protocol'
+import { hostTags, nameTag, tagSources } from './jsx'
+import {
+  CONFIG_ENDPOINT,
+  CONFIG_HEADER,
+  type ConfigReply,
+  NAME_ENDPOINT
+} from './protocol'
 
 // compositor-gpu/vite: lets the on-page editor (docs/EDITOR.md) read and
 // write the config file a page names (`applyConfig(fx, config, { file })`)
@@ -22,23 +29,42 @@ export { CONFIG_ENDPOINT } from './protocol'
 export interface ConfigWriterOptions {
   /** Files are named relative to this (default: Vite's root). */
   root?: string
+  /** Tag host JSX elements with their source line in dev
+   * (`data-gpu-src`), so the editor can name an element in its JSX
+   * (default true). Put the plugin before plugins that rewrite JSX
+   * modules (a router's code splitting): a module whose code isn't its
+   * file's text by the time this sees it isn't tagged. */
+  locate?: boolean
 }
 
-/** Where `file` is, or null when it's not one the editor may touch. */
-export function resolveConfigFile(root: string, file: string): string | null {
+/** Where `file` is, or null when it's not one the editor may touch:
+ * under the root, outside node_modules, with extension `ext`. */
+export function resolveConfigFile(
+  root: string,
+  file: string,
+  ext: RegExp = /\.json$/
+): string | null {
   const abs = resolve(root, file.replace(/^\/+/, ''))
   const rel = relative(root, abs)
   if (
     !rel ||
     rel.startsWith('..') ||
     isAbsolute(rel) ||
-    !abs.endsWith('.json') ||
+    !ext.test(abs) ||
     rel.split(/[\\/]/).includes('node_modules')
   ) {
     return null
   }
   return abs
 }
+
+const JSX_FILE = /\.[jt]sx$/
+
+const langOf = (file: string): 'jsx' | 'tsx' =>
+  file.endsWith('.tsx') ? 'tsx' : 'jsx'
+
+const tagsOf = (code: string, file: string) =>
+  hostTags(code, parseAst(code, { lang: langOf(file) }))
 
 const MAX_BYTES = 1 << 20
 
@@ -76,13 +102,85 @@ const importedBy = (server: ViteDevServer, abs: string): boolean =>
 /** The dev-server endpoint the editor saves through. */
 export function configWriter(opts: ConfigWriterOptions = {}): Plugin {
   let root = process.cwd()
+  const locate = opts.locate ?? true
   return {
     name: 'compositor-gpu:config-writer',
     apply: 'serve',
+    enforce: 'pre',
     configResolved(c) {
       root = resolve(opts.root ?? c.root)
     },
+    transform(code, id, o) {
+      // Client modules only: a server render with the tags would differ
+      // from the client's.
+      if (!locate || o?.ssr) {
+        return null
+      }
+      const file = id.split('?')[0] ?? id
+      if (!JSX_FILE.test(file) || !resolveConfigFile(root, file, JSX_FILE)) {
+        return null
+      }
+      // A module derived from the file (a query id) is tagged only while
+      // its code is still the file's: the positions must be the file's.
+      if (file !== id) {
+        try {
+          if (readFileSync(file, 'utf8') !== code) {
+            return null
+          }
+        } catch {
+          return null
+        }
+      }
+      try {
+        const path = relative(root, file).split('\\').join('/')
+        return tagSources(code, tagsOf(code, file), path)
+      } catch {
+        return null
+      }
+    },
     configureServer(server) {
+      server.middlewares.use(NAME_ENDPOINT, (req, res) => {
+        void (async () => {
+          const origin = req.headers.origin
+          if (
+            req.method !== 'POST' ||
+            req.headers[CONFIG_HEADER] !== '1' ||
+            (origin && new URL(origin).host !== req.headers.host)
+          ) {
+            send(res, 403, { ok: false, error: 'not from the page' })
+            return
+          }
+          const q = new URL(req.url ?? '', 'http://x').searchParams
+          const src = q.get('src') ?? ''
+          const name = q.get('name') ?? ''
+          const m = /^(.+):(\d+):(\d+)$/.exec(src)
+          const abs = m ? resolveConfigFile(root, m[1] ?? '', JSX_FILE) : null
+          if (!m || !abs || !/^[A-Za-z][\w-]{0,63}$/.test(name)) {
+            send(res, 400, { ok: false, error: `can't name ${src}` })
+            return
+          }
+          try {
+            const code = await readFile(abs, 'utf8')
+            const r = nameTag(
+              code,
+              tagsOf(code, abs),
+              Number(m[2]),
+              Number(m[3]),
+              name
+            )
+            if ('error' in r) {
+              send(res, 409, { ok: false, error: r.error })
+              return
+            }
+            if (r.code !== code) {
+              await writeFile(abs, r.code)
+            }
+            send(res, 200, { ok: true })
+          } catch (e) {
+            send(res, 400, { ok: false, error: (e as Error).message })
+          }
+        })()
+      })
       server.middlewares.use(CONFIG_ENDPOINT, (req, res) => {
         void (async () => {
           const origin = req.headers.origin

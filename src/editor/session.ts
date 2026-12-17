@@ -2,10 +2,17 @@ import type { ConfigInstance, FxConfig, LiveConfig, Match } from '../fx/config'
 import type { EffectDef } from '../fx/registry'
 import type { InspectedElement } from '../gpu/graph'
 import type { Compositor } from '../types'
-import { devRead, devWrite } from './dev_file'
+import { devName, devRead, devWrite } from './dev_file'
 import { addEffect, History, moveEffect, uniqueId } from './edits'
 import { type ConfigDiff, describeDiff, diffConfigs } from './file'
-import { selectorFor, similarSelector, suggestName } from './pick'
+import { hintOf, kindOf } from './kinds'
+import {
+  keyedSelector,
+  selectorFor,
+  similarSelector,
+  slugName,
+  suggestName
+} from './pick'
 import { download, FileStore, upload } from './store'
 
 // What the editor (docs/EDITOR.md) works on, apart from its UI: the
@@ -201,7 +208,8 @@ export class EditSession {
   }
 
   /** A match for exactly `els`: a `data-fx` name only they carry, else
-   * a selector for each (joined). */
+   * a selector for each (joined): content keys (an image's src, a link's
+   * href…), else positions. */
   matchFor(els: Element | readonly Element[]): Match {
     const list = Array.isArray(els) ? els : [els as Element]
     const first = list[0]
@@ -213,7 +221,92 @@ export class EditSession {
     ) {
       return { fx }
     }
-    return { selector: list.map((e) => selectorFor(e, countOf)).join(', ') }
+    return {
+      selector: list
+        .map((e) => keyedSelector(e, countOf) ?? selectorFor(e, countOf))
+        .join(', ')
+    }
+  }
+
+  /** How a new effect on `el` would find it. */
+  matchKind(el: Element): 'name' | 'source' | 'content' | 'position' {
+    const m = this.matchFor(el)
+    if ('fx' in m) {
+      return 'name'
+    }
+    if (this.sourceOf(el)) {
+      return 'source'
+    }
+    return keyedSelector(el, countOf) ? 'content' : 'position'
+  }
+
+  /** `el`'s line of JSX (compositor-gpu/vite tags elements with it in
+   * dev), when `el` is the only element from it (not a list item) and
+   * has no `data-fx`. */
+  sourceOf(el: Element): string | null {
+    const src = el.getAttribute('data-gpu-src')
+    if (
+      !this.dev ||
+      !src ||
+      el.hasAttribute('data-fx') ||
+      countOf(`[data-gpu-src="${CSS.escape(src)}"]`) !== 1
+    ) {
+      return null
+    }
+    return src
+  }
+
+  /** Give `el` a `data-fx` name for its JSX (sourceOf): set on the
+   * element now, so effects can match by it at once; `nameWrite`
+   * writes it into the source. Null when `el` can't be named so. */
+  private nameFor(el: Element): { name: string; src: string } | null {
+    const src = this.sourceOf(el)
+    if (!src) {
+      return null
+    }
+    const base = slugName(`${kindOf(el)} ${hintOf(el, 40)}`)
+    let name = base
+    for (let n = 2; countOf(`[data-fx="${name}"]`) > 0; n++) {
+      name = `${base}-${n}`
+    }
+    el.setAttribute('data-fx', name)
+    return { name, src }
+  }
+
+  /** Save the config, then write the name into the JSX: the write can
+   * reload the page (a module that doesn't take hot updates), which
+   * must not lose the effect. If it fails, the effects on the name
+   * move to a selector. */
+  private async nameWrite(
+    el: Element,
+    n: { name: string; src: string }
+  ): Promise<void> {
+    clearTimeout(this.saveTimer)
+    await this.write()
+    const r = await devName(n.src, n.name)
+    if (r?.ok) {
+      this.status(
+        `Named it data-fx="${n.name}" in ${n.src.replace(/:\d+:\d+$/, '')}.`
+      )
+      return
+    }
+    el.removeAttribute('data-fx')
+    const live = this.live()
+    if (live) {
+      let c = live.config
+      for (const g of c.elements ?? []) {
+        if ('fx' in g.match && g.match.fx === n.name) {
+          for (const e of g.effects) {
+            c = moveEffect(c, e.id, this.matchFor(el))
+          }
+        }
+      }
+      live.update(c)
+      this.changed()
+    }
+    this.status(
+      `Couldn’t name it in source${r?.error ? `: ${r.error}` : ''}; matched by a selector.`
+    )
   }
 
   /** A selector for the elements like `el`, when there are others. */
@@ -249,8 +342,18 @@ export class EditSession {
     if (!live) {
       return null
     }
+    const one =
+      to instanceof Element
+        ? to
+        : Array.isArray(to) && to.length === 1
+          ? to[0]
+          : null
+    const named = one instanceof Element ? this.nameFor(one) : null
     const t = this.target(to, def, live.config)
     this.commit(addEffect(live.config, t.match, def.id, t.id))
+    if (named && one instanceof Element) {
+      void this.nameWrite(one, named)
+    }
     return t.id
   }
 
@@ -258,7 +361,11 @@ export class EditSession {
   narrow(id: string, el: Element): void {
     const live = this.live()
     if (live) {
+      const named = this.nameFor(el)
       this.commit(moveEffect(live.config, id, this.matchFor(el)))
+      if (named) {
+        void this.nameWrite(el, named)
+      }
     }
   }
 

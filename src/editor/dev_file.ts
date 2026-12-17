@@ -2,7 +2,8 @@ import type { FxConfig } from '../fx/config'
 import {
   CONFIG_ENDPOINT,
   CONFIG_HEADER,
-  type ConfigReply
+  type ConfigReply,
+  NAME_ENDPOINT
 } from '../vite/protocol'
 import { parseConfig, serialize } from './file'
 
@@ -47,6 +48,26 @@ export async function devRead(file: string): Promise<DevRead | null> {
     return { config: parseConfig(r.text), imported: !!r.imported }
   } catch (e) {
     return { config: null, imported: !!r.imported, error: (e as Error).message }
+  }
+}
+
+/** Write `data-fx="name"` into the JSX element at `src`. */
+export async function devName(
+  src: string,
+  name: string
+): Promise<ConfigReply | null> {
+  try {
+    const r = await fetch(
+      `${NAME_ENDPOINT}?src=${encodeURIComponent(src)}&name=${encodeURIComponent(name)}`,
+      { method: 'POST', cache: 'no-store', headers: { [CONFIG_HEADER]: '1' } }
+    )
+    if (!r.headers.get('content-type')?.includes('json')) {
+      return null
+    }
+    const j = (await r.json()) as ConfigReply
+    return j?.plugin === 'compositor-gpu' ? j : null
+  } catch {
+    return null
   }
 }
 

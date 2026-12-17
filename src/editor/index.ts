@@ -17,10 +17,10 @@ import { h } from '../util/h'
 import { addList, effectCard, type LiveRow } from './cards'
 import { CSS } from './css'
 import { effectGlyph } from './glyphs'
-import { icon } from './icons'
+import { type IconName, icon } from './icons'
+import { describe, hintOf, type Kind, kindName, kindOf } from './kinds'
 import { labelOf, suggestName } from './pick'
-import { type Banner, countOf, EditSession } from './session'
-import { filterTree, flatten, nest } from './tree'
+import { type Banner, EditSession } from './session'
 
 export interface EditorOptions {
   /** Open now: default when the URL has `?edit` (not `?edit=0`). */
@@ -102,6 +102,18 @@ const DOCK_VARS = [
 ]
 
 const px = (s: string): number => Number.parseFloat(s) || 0
+
+const KIND_ICON: Record<Kind, IconName> = {
+  image: 'kImage',
+  video: 'kVideo',
+  canvas: 'kCanvas',
+  vector: 'kVector',
+  heading: 'kHeading',
+  text: 'kText',
+  link: 'kLink',
+  button: 'kButton',
+  group: 'kGroup'
+}
 
 const docOrder = (a: Element, b: Element): number =>
   a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
@@ -356,8 +368,8 @@ class OnPageEditor implements Editor {
   })
   private treeKey = ''
   private treeRows = new Map<Element | 'page', HTMLElement>()
-  private readonly collapsed = new WeakSet<Element>()
-  private collapseGen = 0
+  /** The tree's "Other layers" group is open. */
+  private showOthers = false
   /** Scroll the selection's tree row into view on the next render. */
   private revealSel = false
   /** Open the add list on the next inspector build. */
@@ -1343,16 +1355,18 @@ class OnPageEditor implements Editor {
     this.depth = Math.max(-i, Math.min(chain.length - 1 - i, this.depth))
     const el = chain[i + this.depth] ?? hit
     this.hovered = el
-    this.place(this.hoverBox, el, this.describe(el))
+    this.place(this.hoverBox, el, this.hoverText(el))
   }
 
-  private describe(el: Element): string {
-    const kinds = this.s.inspected().find((i) => i.el === el)?.kinds ?? []
-    const fx = this.s
-      .instances()
-      .filter((i) => i.el === el)
-      .map((i) => i.id)
-    return [labelOf(el), ...kinds, ...fx].join(' · ')
+  /** The hover outline's label: what it is, and its effects. */
+  private hoverText(el: Element): string {
+    const fx = new Set(
+      this.s
+        .instances()
+        .filter((i) => i.el === el)
+        .map((i) => i.id)
+    )
+    return [describe(el), ...fx].join(' · ')
   }
 
   private place(box: HTMLElement, el: Element | null, text?: string): void {
@@ -1473,7 +1487,7 @@ class OnPageEditor implements Editor {
 
   private placeSelection(): void {
     const el = isEl(this.sel) ? this.sel.el : null
-    this.place(this.selBox, el, el ? labelOf(el) : undefined)
+    this.place(this.selBox, el, el ? describe(el) : undefined)
     const more = isEl(this.sel) ? (this.sel.more ?? []) : []
     while (this.selMore.children.length < more.length) {
       this.selMore.append(h('div', { class: 'box sel' }, h('span')))
@@ -1482,7 +1496,7 @@ class OnPageEditor implements Editor {
       this.selMore.lastElementChild?.remove()
     }
     more.forEach((m, i) => {
-      this.place(this.selMore.children[i] as HTMLElement, m, labelOf(m))
+      this.place(this.selMore.children[i] as HTMLElement, m, describe(m))
     })
     // The dimming: four rects around a hole over the selection (a
     // clip-path over a WebGPU canvas didn't always paint).
@@ -1568,88 +1582,59 @@ class OnPageEditor implements Editor {
       }
       fxOf.set(i.el, l)
     }
-    const pageFx = pageTypes.length
-    const kinds = new Map<Element, readonly string[]>()
-    for (const i of this.s.inspected()) {
-      kinds.set(i.el, i.kinds)
-    }
-    const set = new Set<Element>([...fxOf.keys(), ...kinds.keys()])
-    for (const el of document.querySelectorAll('[data-fx]')) {
-      set.add(el)
-    }
-    const els = [...set]
-      .filter((el) => el.isConnected && !this.host.contains(el))
+    const keep = (el: Element): boolean =>
+      el.isConnected && !this.host.contains(el)
+    const withFx = [...fxOf.keys()].filter(keep).sort(docOrder)
+    const others = this.s
+      .inspected()
+      .map((i) => i.el)
+      .filter((el) => !fxOf.has(el) && keep(el))
       .sort(docOrder)
     const words = this.treeFilter.value
       .toLowerCase()
       .split(/\s+/)
       .filter(Boolean)
     const textOf = (el: Element): string =>
-      [labelOf(el, 80), ...(fxOf.get(el) ?? []), ...(kinds.get(el) ?? [])]
+      [describe(el, 80), ...(fxOf.get(el) ?? []), ...(typesOf.get(el) ?? [])]
         .join(' ')
         .toLowerCase()
-    let items = nest(els, (el) => el.parentElement)
-    if (words.length) {
-      items = filterTree(items, (el) =>
-        words.every((w) => textOf(el).includes(w))
-      )
-    }
-    const selEl = isEl(this.sel) ? this.sel.el : null
-    if (this.revealSel && selEl) {
-      for (let p = selEl.parentElement; p; p = p.parentElement) {
-        if (this.collapsed.has(p)) {
-          this.collapsed.delete(p)
-          this.collapseGen++
-        }
-      }
-    }
-    const rows = flatten(
-      items,
-      (el) => words.length > 0 || !this.collapsed.has(el)
-    )
+    const match = (el: Element): boolean =>
+      words.every((w) => textOf(el).includes(w))
+    const rows = withFx.filter(match)
+    const rest = others.filter(match)
+    const showRest = this.showOthers || words.length > 0
     const key = JSON.stringify([
       words,
-      this.collapseGen,
-      pageFx,
-      rows.map((r) => [
-        idOf(r.node),
-        labelOf(r.node, 60),
-        r.depth,
-        r.kids,
-        typesOf.get(r.node),
-        kinds.get(r.node)
-      ])
+      showRest,
+      pageTypes,
+      rows.map((el) => [idOf(el), describe(el), typesOf.get(el)]),
+      showRest ? rest.map((el) => [idOf(el), describe(el)]) : rest.length
     ])
     if (key !== this.treeKey) {
       this.treeKey = key
       this.treeRows = new Map()
       const out: HTMLElement[] = []
       const page = this.treeRow({
-        depth: 0,
         label: 'Page',
-        title: 'The page’s effects',
-        fx: pageFx,
+        hint: '',
+        title: 'Effects over the whole page',
         types: pageTypes,
-        kinds: [],
-        kids: 0,
-        open: false,
+        icon: 'layers',
         run: () => this.select({ page: true })
       })
       page.classList.add('page')
       this.treeRows.set('page', page)
       out.push(page)
-      for (const r of rows) {
-        const el = r.node
-        const fx = fxOf.get(el) ?? []
-        const row = this.treeRow({
-          depth: r.depth,
-          label: labelOf(el, 60),
-          title: [labelOf(el, 200), ...fx].join(' · '),
-          fx: fx.length,
+      const row = (el: Element, dim: boolean): HTMLElement => {
+        const k = kindOf(el)
+        const r = this.treeRow({
+          label: kindName(k),
+          hint: hintOf(el, 60),
+          title: [describe(el, 120), labelOf(el, 200), ...(fxOf.get(el) ?? [])]
+            .filter(Boolean)
+            .join(' · '),
           types: typesOf.get(el) ?? [],
-          kinds: kinds.get(el) ?? [],
-          kids: r.kids,
-          open: words.length > 0 || !this.collapsed.has(el),
+          icon: KIND_ICON[k],
           el,
           run: (e) => {
             if (e.shiftKey || e.metaKey) {
@@ -1658,29 +1643,47 @@ class OnPageEditor implements Editor {
             } else {
               this.reveal(el)
             }
-          },
-          toggle: () => {
-            if (this.collapsed.has(el)) {
-              this.collapsed.delete(el)
-            } else {
-              this.collapsed.add(el)
-            }
-            this.collapseGen++
-            this.renderTree()
           }
         })
-        this.treeRows.set(el, row)
-        out.push(row)
+        if (dim) {
+          r.classList.add('dim')
+        }
+        this.treeRows.set(el, r)
+        return r
       }
+      out.push(...rows.map((el) => row(el, false)))
       if (!rows.length) {
         out.push(
           h('p', {
             class: 'tempty',
             text: words.length
-              ? 'Nothing matches.'
-              : 'No composited elements or effects yet. Click one on the page.'
+              ? 'No effects match.'
+              : 'No effects on elements yet. Click one on the page to add one.'
           })
         )
+      }
+      if (rest.length) {
+        const head = h(
+          'button',
+          {
+            class: 'tgroup',
+            type: 'button',
+            'aria-expanded': String(showRest),
+            title:
+              'Elements the compositor draws as their own layer (opacity, transforms, filters), with no effects'
+          },
+          icon('chevronRight', 12),
+          h('span', { text: 'Other layers' }),
+          h('span', { class: 'muted', text: String(rest.length) })
+        )
+        head.addEventListener('click', () => {
+          this.showOthers = !this.showOthers
+          this.renderTree()
+        })
+        out.push(head)
+        if (showRest) {
+          out.push(...rest.map((el) => row(el, true)))
+        }
       }
       this.treeList.replaceChildren(...out)
     }
@@ -1688,46 +1691,29 @@ class OnPageEditor implements Editor {
   }
 
   private treeRow(o: {
-    depth: number
     label: string
+    hint: string
     title: string
-    fx: number
     /** Effect kinds, for glyphs. */
     types: readonly string[]
-    kinds: readonly string[]
-    kids: number
-    open: boolean
+    icon: IconName
     el?: Element
     run(e: MouseEvent): void
-    toggle?(): void
   }): HTMLElement {
-    const tw = h('span', { class: 'tw' })
-    if (o.kids && o.toggle) {
-      tw.append(icon('chevronRight', 12))
-      const toggle = o.toggle
-      tw.addEventListener('click', (e) => {
-        e.stopPropagation()
-        toggle()
-      })
-    }
     const row = h(
       'div',
       {
-        class: `trow${o.fx ? '' : ' dim'}`,
+        class: 'trow',
         role: 'treeitem',
         title: o.title,
-        'aria-selected': 'false',
-        ...(o.kids ? { 'aria-expanded': String(o.open) } : {})
+        'aria-selected': 'false'
       },
-      tw,
-      o.el ? null : icon('layers', 12),
-      h('span', { class: 'tl', text: o.label }),
+      icon(o.icon, 14),
+      h('span', { class: 'tk', text: o.label }),
+      o.hint ? h('span', { class: 'tl', text: o.hint }) : null,
       h(
         'span',
         { class: 'tc' },
-        ...o.kinds
-          .slice(0, 2)
-          .map((k) => h('span', { class: 'badge', text: k })),
         ...o.types.slice(0, 3).map((t) => {
           const d = this.s.mods?.registry.getEffect(t)
           return effectGlyph(t, d?.label ?? t, 16, d?.glyph)
@@ -1737,13 +1723,12 @@ class OnPageEditor implements Editor {
           : null
       )
     )
-    row.style.setProperty('--d', String(o.depth))
     row.addEventListener('click', (e) => o.run(e))
     const el = o.el
     if (el) {
       row.addEventListener('pointerenter', () => {
         if (!this.preview) {
-          this.place(this.hoverBox, el, labelOf(el))
+          this.place(this.hoverBox, el, describe(el))
         }
       })
     }
@@ -1872,7 +1857,7 @@ class OnPageEditor implements Editor {
             text: multi
               ? `${els.length} elements`
               : el
-                ? labelOf(el, 48)
+                ? describe(el, 40)
                 : 'Page'
           }),
           h('p', {
@@ -1911,7 +1896,7 @@ class OnPageEditor implements Editor {
               const chip = h(
                 'span',
                 { class: 'selchip', title: labelOf(e, 200) },
-                h('span', { text: labelOf(e, 32) }),
+                h('span', { text: describe(e, 24) }),
                 x
               )
               chip.addEventListener('click', () => this.reveal(e))
@@ -2021,28 +2006,48 @@ class OnPageEditor implements Editor {
     this.pop.replaceChildren(...parts)
   }
 
+  /** How effects added here find the element: its name, a name the
+   * editor will write into its JSX, content keys, or (fragile)
+   * positions. */
   private matchRow(el: Element): HTMLElement {
-    const fx = el.getAttribute('data-fx')
-    const row = (...ctl: (Node | string)[]): HTMLElement =>
+    const row = (...ctl: (Node | string | null)[]): HTMLElement =>
       h(
         'div',
         { class: 'field' },
         h('div', { class: 'fl' }, h('span', { class: 'flt', text: 'Match' })),
         h('div', { class: 'fc wrap' }, ...ctl)
       )
+    const badge = (cls: string, text: string, title: string): HTMLElement =>
+      h('span', { class: `badge ${cls}`, text, title })
     const m = this.s.matchFor(el)
+    const kind = this.s.matchKind(el)
     if ('fx' in m) {
-      return row(h('code', { class: 'code', text: `[data-fx="${m.fx}"]` }))
+      return row(
+        h('code', { class: 'code', text: `[data-fx="${m.fx}"]` }),
+        badge('ok', 'Named', 'Matched by its data-fx name')
+      )
     }
-    if (fx) {
-      // A name other elements share: new effects pin this one by position.
+    if (kind === 'source') {
+      const src = el.getAttribute('data-gpu-src') ?? ''
+      return row(
+        h('span', { class: 'muted', text: 'Named in source on first effect' }),
+        badge(
+          'ok',
+          src.replace(/^.*\//, ''),
+          `Adding an effect writes a data-fx name into ${src}`
+        )
+      )
+    }
+    if (kind === 'content') {
       return row(
         h('code', { class: 'code', text: m.selector }),
-        h('span', {
-          class: 'badge warn',
-          text: `Name shared ×${countOf(`[data-fx="${globalThis.CSS.escape(fx)}"]`)}`,
-          title: `Other elements are also data-fx="${fx}": effects added here match this one by its position. Give it its own name to make that sturdy.`
-        })
+        badge(
+          'ok',
+          'By content',
+          el.hasAttribute('data-gpu-src')
+            ? 'A list item (its line of JSX makes several elements): matched by what is unique in it'
+            : 'Matched by what is unique in it (its image, link or label)'
+        )
       )
     }
     const attr = `data-fx="${suggestName(el)}"`
@@ -2063,12 +2068,11 @@ class OnPageEditor implements Editor {
     })
     return row(
       h('code', { class: 'code', text: m.selector }),
-      h('span', {
-        class: 'badge warn',
-        text: 'Fragile',
-        title:
-          'A generated selector: breaks when the markup changes. Copy a data-fx attribute into the markup.'
-      }),
+      badge(
+        'warn',
+        'Fragile',
+        'Matched by its position: breaks when the markup changes. Copy a data-fx attribute into the markup.'
+      ),
       copy
     )
   }
@@ -2117,7 +2121,7 @@ class OnPageEditor implements Editor {
     for (const [el, chips] of rows) {
       out.push({
         group: 'element',
-        label: labelOf(el, 60),
+        label: describe(el, 60),
         chips,
         el,
         run: () => this.reveal(el)
@@ -2248,7 +2252,7 @@ class OnPageEditor implements Editor {
     }
     const el = this.palItems[this.palIndex]?.el ?? null
     if (el) {
-      this.place(this.hoverBox, el, labelOf(el))
+      this.place(this.hoverBox, el, describe(el))
     } else {
       this.hoverBox.hidden = true
     }

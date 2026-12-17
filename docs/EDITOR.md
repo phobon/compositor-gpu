@@ -505,6 +505,47 @@ phobon.io went on every tile with the same `data-fx` name.
 - Fixed: the inspector forgot which cards were open (it looked for
   `details.card`; the cards are `details.sec`).
 
+## Deviations (E9): layers by type, names in source, content keys
+
+Asked for by Ben 2026-12-17: the tree should say what things are, not
+which element; effects should find elements by names in the markup.
+
+- The tree is a flat list: Page, then each element with an effect in
+  document order, labelled by kind and a hint (`editor/kinds.ts`:
+  "Image · gravitics", "Heading · Projects", "Text · Audio…", "Group ·
+  <data-fx name, heading or image>"), with a kind icon and its effect
+  glyphs; tag and selector are in the row's title. Composited elements
+  without effects sit in a folded "Other layers" group. Outlines and the
+  inspector use the same labels. (`editor/tree.ts`, the nesting, is no
+  longer used.)
+- How an effect finds its element, in order (`matchFor`, the Match row
+  says which):
+  1. Named: a `data-fx` only it carries.
+  2. Named in source: with `configWriter()` (its `locate`, default on)
+     the dev server's transform tags every host JSX element with
+     `data-gpu-src="path:line:col"` (`vite/jsx.ts`: oxc via Vite's
+     `parseAst`, a source map for the shifted columns; client modules
+     only, so a server render is untouched; a module derived from a file,
+     a query id, only while its code is still the file's text, hence the
+     plugin goes before a router's code splitting). Adding an effect to
+     an element that is the only one from its line, without `data-fx`,
+     names it `kind-hint` (unique on the page), sets the attribute at
+     once, saves the config, then has the dev server write
+     `data-fx='…'` into that JSX tag (`POST /__compositor-gpu/name`,
+     the file's quote style; refused when the tag moved or has a
+     `data-fx`). The config is saved first because writing the module
+     can reload the page. If the write fails, the effect moves to a
+     selector. Undo doesn't take the name back out of the source.
+  3. By content (`keyedSelector` in pick.ts): list items, which share a
+     line of JSX, are told apart by what's in them: its own key (a
+     media `src`, `poster`, a link's `href`, `alt`, `aria-label`, id,
+     a unique `data-fx`), a key inside it (`section.card:has(img[src=
+     "…"])`), or the path below an ancestor with one.
+  4. Fragile: positions (`selectorFor`), with Copy data-fx as before.
+- phobon.io puts `configWriter()` first among its plugins so the route
+  files (the tiles are in `routes/index.tsx`) are tagged before
+  TanStack Router splits them.
+
 ## Open questions
 
 - Several region passes on one element (a blur and a reveal on the

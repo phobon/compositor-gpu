@@ -214,10 +214,12 @@ inspector right, the ⌘K palette), session.ts (config, undo, saving,
 previews: tryEffect, compare, changes, replay; `graph.inspect()`),
 cards.ts (effect cards, the hover-to-try add list), glyphs.ts (a
 glyph per effect), form.ts
-(controls), edits.ts / file.ts / pick.ts / tree.ts (pure,
-unit-tested), dev_file.ts (the page's `file` through
-`compositor-gpu/vite`, `src/vite/`: `configWriter()`, a dev-only Vite
-plugin), store.ts (File System Access, IndexedDB, drafts). The tools
+(controls), edits.ts / file.ts / pick.ts / kinds.ts (pure,
+unit-tested; kinds: "Image · gravitics" labels), dev_file.ts (the
+page's `file` and JSX names through `compositor-gpu/vite`,
+`src/vite/`: `configWriter()`, a dev-only Vite plugin; jsx.ts tags host
+JSX with `data-gpu-src` and writes `data-fx` names), store.ts (File
+System Access, IndexedDB, drafts). The tools
 share one look: `src/util/ui_css.ts` (`UI_TOKENS`, `UI_BASE`), used by
 the editor, devtools and viewer CSS; DialKit takes
 it through `applyDialsTheme()`.
