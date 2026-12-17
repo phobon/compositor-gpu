@@ -539,7 +539,8 @@ class OnPageEditor implements Editor {
       if ((e.shiftKey || e.metaKey) && this.hovered) {
         this.toggleSel(this.hovered)
       } else {
-        this.select(this.hovered ? { el: this.hovered } : null)
+        const next = this.hovered ? this.clickTarget(this.hovered) : null
+        this.select(next ? { el: next } : null)
       }
       this.revealSel = true
     })
@@ -1331,6 +1332,15 @@ class OnPageEditor implements Editor {
         this.spaceHeld = true
         this.setPreview(true)
       }
+    } else if (
+      e.key === 'Enter' &&
+      !mod &&
+      isEl(this.sel) &&
+      !e.composedPath().includes(this.host)
+    ) {
+      // Shift+Enter: the layer above; Enter: the first layer inside.
+      e.preventDefault()
+      this.stepLayer(e.shiftKey ? 1 : -1)
     } else if (k === 'd' && !mod && !e.altKey && !e.shiftKey) {
       this.dimSel = !this.dimSel
     } else if (e.key === '[' && this.hovered) {
@@ -1418,7 +1428,12 @@ class OnPageEditor implements Editor {
     this.depth = Math.max(-i, Math.min(chain.length - 1 - i, this.depth))
     const el = chain[i + this.depth] ?? hit
     this.hovered = el
-    this.hoverOn(el, this.hoverText(el))
+    // Inside the selection the outline shows what a click selects.
+    const target = this.clickTarget(el)
+    this.hoverOn(
+      target,
+      target === el ? this.hoverText(el) : `click: ${this.hoverText(target)}`
+    )
   }
 
   /** The hover outline's label: what it is, and its effects. */
@@ -1430,6 +1445,16 @@ class OnPageEditor implements Editor {
         .map((i) => i.id)
     )
     return [describe(el), ...fx].join(' · ')
+  }
+
+  /** What a click on `el` (the element under the pointer) selects: `el`,
+   * or, inside the selection, the layer above the selection (from the
+   * outermost back to `el`). */
+  private clickTarget(el: Element): Element {
+    const cur = isEl(this.sel) && !this.sel.more?.length ? this.sel.el : null
+    const chain = this.layerChain(el)
+    const at = cur ? chain.indexOf(cur) : -1
+    return at >= 0 ? (chain[(at + 1) % chain.length] ?? el) : el
   }
 
   private place(box: HTMLElement, el: Element | null, text?: string): void {
@@ -1466,6 +1491,22 @@ class OnPageEditor implements Editor {
   private hoverOn(el: Element | null, text?: string): void {
     this.place(this.hoverBox, el, text)
     this.markHoverRow(el)
+    // Over the selection's own bounds the tags would overlap: this one
+    // goes a row higher.
+    const sel = isEl(this.sel) ? this.sel.el : null
+    let same = false
+    if (el && sel && el !== sel) {
+      const a = el.getBoundingClientRect()
+      const b = sel.getBoundingClientRect()
+      same =
+        Math.abs(a.left - b.left) < 3 &&
+        Math.abs(a.top - b.top) < 3 &&
+        Math.abs(a.width - b.width) < 3
+      if (same) {
+        this.hoverBox.classList.toggle('lin', a.top - 50 < BAR)
+      }
+    }
+    this.hoverBox.classList.toggle('same', same)
   }
 
   private hoverOff(): void {
@@ -1509,6 +1550,7 @@ class OnPageEditor implements Editor {
 
   private select(s: Selection | null): void {
     this.s.endTry()
+    const had = this.selected().length > 0
     this.sel = s
     if (s && !isEl(s) && s.focus) {
       this.openCards.add(s.focus)
@@ -1517,19 +1559,90 @@ class OnPageEditor implements Editor {
     this.freshSel = true
     this.refresh(true)
     if (isEl(s) && !s.more?.length) {
-      this.flash()
+      this.flash(!had)
     }
   }
 
-  /** A pulse on a new selection's frame, and the dimming fading in. */
-  private flash(): void {
-    for (const [n, cls] of [
-      [this.selBox, 'pulse'],
-      [this.spot, 'fade']
-    ] as const) {
+  /** A pulse on a new selection's frame; the dimming fades in only
+   * when nothing was selected (else its hole just moves). */
+  private flash(fadeIn: boolean): void {
+    const runs: [Element, string][] = [[this.selBox, 'pulse']]
+    if (fadeIn) {
+      runs.push([this.spot, 'fade'])
+    }
+    for (const [n, cls] of runs) {
       n.classList.remove(cls)
-      void (n as HTMLElement).getBoundingClientRect()
+      void n.getBoundingClientRect()
       n.classList.add(cls)
+    }
+  }
+
+  /** Elements worth selecting as a layer: with an effect, a `data-fx`
+   * name, or composited on their own. */
+  private layerSet(): Set<Element> {
+    const out = new Set<Element>()
+    for (const i of this.s.instances()) {
+      if (i.el) {
+        out.add(i.el)
+      }
+    }
+    for (const i of this.s.inspected()) {
+      out.add(i.el)
+    }
+    for (const e of document.querySelectorAll('[data-fx]')) {
+      out.add(e)
+    }
+    return out
+  }
+
+  /** `el`, then each layer above it, innermost first. */
+  private layerChain(el: Element, layers = this.layerSet()): Element[] {
+    const out = [el]
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      if (p === document.body || p === document.documentElement) {
+        break
+      }
+      if (layers.has(p)) {
+        out.push(p)
+      }
+    }
+    return out
+  }
+
+  /** Layers inside `el` whose nearest layer above is `el` (at most `n`). */
+  private childLayers(el: Element, layers = this.layerSet(), n = 8): Element[] {
+    const out: Element[] = []
+    for (const d of layers) {
+      if (d === el || !el.contains(d) || !d.isConnected) {
+        continue
+      }
+      let p = d.parentElement
+      while (p && p !== el && !layers.has(p)) {
+        p = p.parentElement
+      }
+      if (p === el) {
+        out.push(d)
+      }
+    }
+    return out.sort(docOrder).slice(0, n)
+  }
+
+  /** Select the layer above (1) or the first inside (-1) the selection. */
+  private stepLayer(d: 1 | -1): void {
+    const el = isEl(this.sel) ? this.sel.el : null
+    if (!el) {
+      return
+    }
+    // In: the first layer inside, else its first media or text element.
+    const next =
+      d > 0
+        ? this.layerChain(el)[1]
+        : (this.childLayers(el)[0] ??
+          el.querySelector('img, picture, video, canvas, svg') ??
+          [...el.querySelectorAll('*')].find((c) => ownText(c)) ??
+          null)
+    if (next) {
+      this.reveal(next)
     }
   }
 
@@ -1925,6 +2038,9 @@ class OnPageEditor implements Editor {
       el && !multi ? this.s.inspected().find((i) => i.el === el) : undefined
     const key = JSON.stringify([
       el ? els.map((e) => [idOf(e), labelOf(e)]) : sel,
+      el && !multi
+        ? [...this.layerChain(el), ...this.childLayers(el)].map(idOf)
+        : null,
       all.map((i) => i.id),
       info?.kinds,
       insts.map((i) => [i.cfg, i.handle.enabled]),
@@ -1997,6 +2113,12 @@ class OnPageEditor implements Editor {
         close
       )
     ]
+    if (el && !multi) {
+      const stack = this.layerStack(el, all)
+      if (stack) {
+        parts.push(stack)
+      }
+    }
     if (multi) {
       parts.push(
         h(
@@ -2136,6 +2258,76 @@ class OnPageEditor implements Editor {
   /** How effects added here find the element: its name, a name the
    * editor will write into its JSX, content keys, or (fragile)
    * positions. */
+  /** The layers around `el`: those above it (outermost first), `el`,
+   * and those inside it, each with its effects; a click selects one. */
+  private layerStack(
+    el: Element,
+    all: readonly { id: string; effect: string; el: Element | null }[]
+  ): HTMLElement | null {
+    const layers = this.layerSet()
+    const above = this.layerChain(el, layers).slice(1).reverse()
+    const inside = this.childLayers(el, layers)
+    if (!above.length && !inside.length) {
+      return null
+    }
+    const typesOf = (e: Element): string[] => {
+      const seen = new Set<string>()
+      const out: string[] = []
+      for (const i of all) {
+        if (i.el === e && !seen.has(i.id)) {
+          seen.add(i.id)
+          out.push(i.effect)
+        }
+      }
+      return out
+    }
+    const row = (e: Element, depth: number): HTMLElement => {
+      const k = kindOf(e)
+      const r = this.treeRow({
+        label: kindName(k),
+        hint: hintOf(e, 40),
+        title: describe(e, 120),
+        types: typesOf(e),
+        icon: KIND_ICON[k],
+        el: e,
+        run: () => {
+          if (e !== el) {
+            this.reveal(e)
+          }
+        }
+      })
+      r.style.paddingLeft = `${8 + depth * 14}px`
+      r.setAttribute('aria-selected', String(e === el))
+      if (!typesOf(e).length && e !== el) {
+        r.classList.add('dim')
+      }
+      return r
+    }
+    const list = h('div', { class: 'stack' })
+    above.forEach((e, i) => {
+      list.append(row(e, i))
+    })
+    list.append(row(el, above.length))
+    for (const e of inside) {
+      list.append(row(e, above.length + 1))
+    }
+    list.addEventListener('pointerleave', () => this.hoverOff())
+    return h(
+      'div',
+      { class: 'psec' },
+      h(
+        'div',
+        { class: 'subhead' },
+        h('span', { text: 'Layers here' }),
+        h('span', {
+          class: 'muted',
+          text: '⇧↵ up · ↵ in · click again: up'
+        })
+      ),
+      list
+    )
+  }
+
   private matchRow(el: Element): HTMLElement {
     const row = (...ctl: (Node | string | null)[]): HTMLElement =>
       h(

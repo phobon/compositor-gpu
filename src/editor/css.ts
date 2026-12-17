@@ -27,6 +27,9 @@ ${GLYPH_CSS}
 .box .tag { position: absolute; left: -2px; top: -24px; white-space: nowrap;
   padding: 3px 7px; border-radius: 5px; font: 600 11px/14px var(--mono); }
 .box.lin .tag { top: 6px; left: 6px; }
+/* Over the selection's bounds: a row above the selection's tag. */
+.box.hover.same .tag { top: -50px; }
+.box.hover.same.lin .tag { top: 32px; }
 /* Hover: a thin line, nothing more. */
 .box.hover { box-shadow: inset 0 0 0 1px rgb(139 124 246 / 0.9); }
 .box.hover .tag { background: rgb(139 124 246 / 0.85); color: #fff; font-weight: 500; }
@@ -261,6 +264,8 @@ ${GLYPH_CSS}
 .tc .badge { height: 18px; padding: 0 5px; font-size: 10.5px; }
 .tc { align-items: center; }
 .selchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.stack { display: flex; flex-direction: column; gap: 2px; }
+.subhead .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .selchip { display: inline-flex; align-items: center; gap: 2px; height: 24px;
   padding: 0 2px 0 8px; border-radius: var(--r-sm); cursor: pointer;
   background: rgb(139 124 246 / 0.14); box-shadow: inset 0 0 0 1px rgb(139 124 246 / 0.35);

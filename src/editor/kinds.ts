@@ -75,7 +75,13 @@ export function kindOf(el: KindNode): Kind {
   if (t === 'BUTTON') {
     return 'button'
   }
-  if (TEXT.has(t)) {
+  // A list item or span holding media or blocks is a group, not text.
+  if (
+    TEXT.has(t) &&
+    !el.querySelector(
+      'img, picture, video, canvas, svg, div, section, article, ul, ol, figure'
+    )
+  ) {
     return 'text'
   }
   return 'group'

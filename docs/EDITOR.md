@@ -570,6 +570,29 @@ Asked for by Ben 2026-12-17 ("just a thicker outline"):
   line, and hovering an element on the page marks its row too
   (`hoverOn` / `hoverOff`, `markHoverRow`).
 
+## Deviations (E11): reaching the layers around a selection
+
+Asked for by Ben 2026-12-17: on phobon.io a click on a tile's image
+selected the image, while its effects sit on the `li` (motion,
+develop), the `a` (reveal) and the `section` (trailImage, hoverTilt).
+
+- Layers: elements with an effect, a `data-fx` name, or composited on
+  their own (`layerSet`). The inspector's "Layers here" stack lists the
+  selection's layers above (outermost first), the selection, and the
+  layers inside it, each with kind, hint and effect glyphs; a click
+  selects one.
+- Clicking inside the selection again selects the layer above it, and
+  from the outermost back to the element under the pointer
+  (`clickTarget`); while the pointer is over the selection the hover
+  outline and its tag ("click: Group · tile-a") show what a click
+  selects, a row above the selection's tag when the bounds coincide.
+  Shift+Enter selects the layer above, Enter the first layer inside
+  (else its first media or text element). `[` / `]` still walk the
+  element under the pointer.
+- A list item or span holding media or blocks is a Group, not Text.
+- The dimming fades in only when nothing was selected; changing the
+  selection moves its hole without restarting the fade (the flash).
+
 ## Open questions
 
 - Several region passes on one element (a blur and a reveal on the
