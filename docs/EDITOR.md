@@ -244,7 +244,8 @@ Saving:
 - Materials that aren't active (disabled) are left out of `inspect()`.
 - The outlines and the pick overlay sit at z-index 2147483646, the
   playground canvas's: a page whose canvas is mounted after the
-  devtools at that z-index would cover them.
+  devtools at that z-index would cover them. (E7: the editor's are at
+  2147483647.)
 - `playground/fx.html` (not `?vr`) applies a demo config: the displace
   section's heading reveals on load, its image develops back on hover.
 
@@ -411,11 +412,28 @@ new file there and the site's `src/fx/fx.config.json` kept the effect.
 - Echoes: the editor calls `live.expect(config)` before each write;
   `update()` ignores a config equal to one written (the file's hot
   reload), so it can't undo edits made during the round trip.
-- Layout: the popover is gone. The inspector is docked on the right
-  (360 px) and a tree on the left (280 px), both under the toolbar,
-  each toggled from the toolbar's ends (kept in localStorage,
-  `compositor-gpu:edit-panels`). With nothing selected the inspector
-  says how to select.
+- Layout: the popover is gone. The editor docks a frame around the
+  page: a 44 px bar across the top, the tree on the left and the
+  inspector on the right, flush to the edges and opaque. With "Push
+  the page aside" (the menu; on by default) `<html>` gets margins for
+  them (`data-compositor-editing`, `--gpu-ed-t/l/r`, `!important`), so
+  the page lays out between them and nothing is covered; the editor
+  calls `compositor.invalidate()`, since a centred root moves without
+  resizing. Media queries and `vw` still see the whole window, and
+  `position: fixed` content at the window's edges stays under the
+  panels. Off, the panels cover the page's edges.
+- Panels resize by dragging their inner edge (tree 200–520 px,
+  inspector 300–640 px) and collapse to a 36 px rail: the toolbar's
+  end buttons, a double-click on the edge, or the rail to expand.
+  Widths, collapse and push are kept (`compositor-gpu:edit-panels`).
+  With nothing selected the inspector says how to select.
+- Selection: a stronger outline (dark halo, white inner line), a pulse
+  outward on select, and the rest of the page dimmed for a moment
+  around it (four rects, not a clip-path or spread shadow: neither
+  painted reliably over a WebGPU canvas). Labels go inside the box
+  under the bar. Every overlay sits at the top z-index, in DOM order
+  under the panels: at the one below, a WebGPU canvas at that z-index
+  painted over them.
 - Tree (`editor/tree.ts`, pure, `test/unit/edit_tree.test.ts`): a Page
   row (selecting it lists every page effect, with + Add page effect),
   then the elements with config effects, `data-fx` names or a

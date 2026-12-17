@@ -45,6 +45,31 @@ const isEl = (s: Selection | null): s is { el: Element } =>
 const MEDIA = new Set(['IMG', 'SVG', 'svg', 'CANVAS', 'VIDEO', 'PICTURE'])
 const REFRESH_MS = 500
 const PANELS_KEY = 'compositor-gpu:edit-panels'
+/** The top bar's height and a collapsed panel's width, px. */
+const BAR = 44
+const RAIL = 36
+const TREE_W: [number, number, number] = [200, 280, 520]
+const INSP_W: [number, number, number] = [300, 360, 640]
+const clamp = (v: number, [lo, , hi]: [number, number, number]): number =>
+  Math.round(Math.max(lo, Math.min(hi, v)))
+
+interface PanelPrefs {
+  tree: boolean
+  insp: boolean
+  tw: number
+  iw: number
+  /** Lay the page out between the panels (else they cover it). */
+  push: boolean
+}
+
+// While docked with `push`, <html> gets margins for the bar and panels,
+// so the page lays out in the space between them.
+const DOCK_ATTR = 'data-compositor-editing'
+const DOCK_CSS = `html[${DOCK_ATTR}] {
+  margin-top: var(--gpu-ed-t, 0px) !important;
+  margin-left: var(--gpu-ed-l, 0px) !important;
+  margin-right: var(--gpu-ed-r, 0px) !important;
+}`
 
 const docOrder = (a: Element, b: Element): number =>
   a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
@@ -138,6 +163,15 @@ class OnPageEditor implements Editor {
   private readonly catcher = h('div', { class: 'catch' })
   private readonly hoverBox = h('div', { class: 'box hover' }, h('span'))
   private readonly selBox = h('div', { class: 'box sel' }, h('span'))
+  /** Dims the page around a new selection for a moment. */
+  private readonly spot = h(
+    'div',
+    { class: 'spot' },
+    h('div'),
+    h('div'),
+    h('div'),
+    h('div')
+  )
   private readonly marks = h('div')
   private readonly toolbar = h('div', { class: 'toolbar' })
   private readonly selectBtn = h(
@@ -248,8 +282,18 @@ class OnPageEditor implements Editor {
   private readonly menu = h('div', { class: 'menu' })
   private readonly banner = h('div', { class: 'banner' })
   private readonly toast = h('div', { class: 'toast' })
-  private readonly pop = h('div', { class: 'pop panel' })
+  private readonly pop = h('div', { class: 'pop' })
+  private readonly insp = h('div', { class: 'insp panel' })
   private readonly tree = h('div', { class: 'tree panel' })
+  private dockKey = ''
+  private dockStyle: HTMLStyleElement | null = null
+  private prefs: PanelPrefs = {
+    tree: true,
+    insp: true,
+    tw: TREE_W[1],
+    iw: INSP_W[1],
+    push: true
+  }
   private readonly treeList = h('div', {
     class: 'tlist',
     role: 'tree',
@@ -269,8 +313,6 @@ class OnPageEditor implements Editor {
   private revealSel = false
   /** Open the add list on the next inspector build. */
   private autoAdd = false
-  private showTree = true
-  private showInsp = true
   private compareKey = false
   private readonly pal = h('div', { class: 'pal' })
   private readonly palInput = h('input', {
@@ -326,14 +368,16 @@ class OnPageEditor implements Editor {
     this.selBox.hidden = true
     this.buildToolbar()
     this.buildTree()
+    this.insp.append(this.pop)
+    this.buildEdge(this.tree, 'tree')
+    this.buildEdge(this.insp, 'insp')
     try {
-      const p = JSON.parse(localStorage.getItem(PANELS_KEY) ?? '{}') as {
-        tree?: boolean
-        insp?: boolean
-      }
-      this.setPanels(p.tree ?? true, p.insp ?? true)
+      const p = JSON.parse(
+        localStorage.getItem(PANELS_KEY) ?? '{}'
+      ) as Partial<PanelPrefs>
+      this.setPanels(p, false)
     } catch {
-      this.setPanels(true, true)
+      this.setPanels({}, false)
     }
     const kbd = (k: string) => h('kbd', { text: k })
     this.pal.append(
@@ -354,10 +398,11 @@ class OnPageEditor implements Editor {
     this.ui.append(
       this.catcher,
       this.marks,
+      this.spot,
       this.hoverBox,
       this.selBox,
       this.tree,
-      this.pop,
+      this.insp,
       this.toolbar,
       this.cmpPill,
       this.menu,
@@ -425,6 +470,7 @@ class OnPageEditor implements Editor {
     }
     this.opened = true
     this.ui.hidden = false
+    this.dock()
     void this.s.load()
     this.timer = setInterval(() => this.refresh(), REFRESH_MS)
     this.refresh(true)
@@ -439,6 +485,7 @@ class OnPageEditor implements Editor {
     this.s.compare(false)
     this.s.flush()
     this.ui.hidden = true
+    this.dock()
     this.closePalette()
     this.menu.hidden = true
     clearInterval(this.timer)
@@ -508,10 +555,10 @@ class OnPageEditor implements Editor {
     this.redoBtn.addEventListener('click', () => this.s.redo())
     this.moreBtn.addEventListener('click', () => this.toggleMenu())
     this.leftBtn.addEventListener('click', () =>
-      this.setPanels(!this.showTree, this.showInsp)
+      this.setPanels({ tree: !this.showTree })
     )
     this.rightBtn.addEventListener('click', () =>
-      this.setPanels(this.showTree, !this.showInsp)
+      this.setPanels({ insp: !this.showInsp })
     )
     // Compare while the button is held.
     this.compareBtn.addEventListener('pointerdown', (e) => {
@@ -528,11 +575,11 @@ class OnPageEditor implements Editor {
       h('span', { class: 'sep' }),
       seg,
       layers,
-      h('span', { class: 'sep' }),
+      h('span', { class: 'spacer' }),
       this.undoBtn,
       this.redoBtn,
       this.compareBtn,
-      h('span', { class: 'sep' }),
+      h('span', { class: 'spacer' }),
       this.changesBtn,
       this.fileBtn,
       this.saveBtn,
@@ -543,25 +590,146 @@ class OnPageEditor implements Editor {
     this.setPreview(false)
   }
 
-  private setPanels(tree: boolean, insp: boolean): void {
-    this.showTree = tree
-    this.showInsp = insp
-    this.tree.hidden = !tree
-    this.pop.hidden = !insp
-    this.ui.style.setProperty('--lw', tree ? '296px' : '0px')
-    this.ui.style.setProperty('--rw', insp ? '376px' : '0px')
-    this.leftBtn.setAttribute('aria-pressed', String(tree))
-    this.rightBtn.setAttribute('aria-pressed', String(insp))
-    this.leftBtn.title = `${tree ? 'Hide' : 'Show'} the element tree`
-    this.rightBtn.title = `${insp ? 'Hide' : 'Show'} the inspector`
-    try {
-      localStorage.setItem(PANELS_KEY, JSON.stringify({ tree, insp }))
-    } catch {
-      // Storage blocked.
+  private get showTree(): boolean {
+    return this.prefs.tree
+  }
+
+  private get showInsp(): boolean {
+    return this.prefs.insp
+  }
+
+  /** Expand, collapse or resize the panels; `save` keeps it. */
+  private setPanels(p: Partial<PanelPrefs>, save = true): void {
+    const was = this.prefs
+    const n: PanelPrefs = {
+      tree: p.tree ?? was.tree,
+      insp: p.insp ?? was.insp,
+      tw: clamp(p.tw ?? was.tw, TREE_W),
+      iw: clamp(p.iw ?? was.iw, INSP_W),
+      push: p.push ?? was.push
     }
-    this.treeKey = ''
-    this.popKey = ''
-    this.refresh(true)
+    this.prefs = n
+    this.tree.classList.toggle('collapsed', !n.tree)
+    this.insp.classList.toggle('collapsed', !n.insp)
+    this.ui.style.setProperty('--lw', `${n.tree ? n.tw : RAIL}px`)
+    this.ui.style.setProperty('--rw', `${n.insp ? n.iw : RAIL}px`)
+    this.leftBtn.setAttribute('aria-pressed', String(n.tree))
+    this.rightBtn.setAttribute('aria-pressed', String(n.insp))
+    this.leftBtn.title = `${n.tree ? 'Collapse' : 'Expand'} the element tree`
+    this.rightBtn.title = `${n.insp ? 'Collapse' : 'Expand'} the inspector`
+    this.dock()
+    if (save) {
+      try {
+        localStorage.setItem(PANELS_KEY, JSON.stringify(n))
+      } catch {
+        // Storage blocked.
+      }
+    }
+    if (n.tree !== was.tree || n.insp !== was.insp) {
+      this.treeKey = ''
+      this.popKey = ''
+      this.refresh(true)
+    } else {
+      this.placeSelection()
+      this.placeMarks()
+    }
+  }
+
+  /** Margins on <html> for the bar and panels while open with `push`;
+   * the compositor re-reads, since a centred root moves without
+   * resizing. */
+  private dock(): void {
+    const p = this.prefs
+    const on = this.opened && p.push
+    const l = p.tree ? p.tw : RAIL
+    const r = p.insp ? p.iw : RAIL
+    const key = on ? `${l},${r}` : ''
+    if (key === this.dockKey) {
+      return
+    }
+    this.dockKey = key
+    const html = document.documentElement
+    if (on) {
+      if (!this.dockStyle?.isConnected) {
+        this.dockStyle = document.createElement('style')
+        this.dockStyle.setAttribute('data-compositor-editor', '')
+        this.dockStyle.textContent = DOCK_CSS
+        document.head.append(this.dockStyle)
+      }
+      html.style.setProperty('--gpu-ed-t', `${BAR}px`)
+      html.style.setProperty('--gpu-ed-l', `${l}px`)
+      html.style.setProperty('--gpu-ed-r', `${r}px`)
+      html.setAttribute(DOCK_ATTR, '')
+    } else {
+      html.removeAttribute(DOCK_ATTR)
+      for (const v of ['--gpu-ed-t', '--gpu-ed-l', '--gpu-ed-r']) {
+        html.style.removeProperty(v)
+      }
+      this.dockStyle?.remove()
+      this.dockStyle = null
+    }
+    this.compositor.invalidate()
+  }
+
+  /** A panel's resize grip (its inner edge; double-click collapses) and
+   * the rail it shows collapsed. */
+  private buildEdge(panel: HTMLElement, which: 'tree' | 'insp'): void {
+    const grip = h('div', {
+      class: 'grip',
+      title: 'Drag to resize · double-click to collapse'
+    })
+    let raf = 0
+    let x = 0
+    grip.addEventListener('pointerdown', (e) => {
+      e.preventDefault()
+      grip.setPointerCapture(e.pointerId)
+      grip.classList.add('drag')
+      this.ui.classList.add('resizing')
+    })
+    grip.addEventListener('pointermove', (e) => {
+      if (!grip.hasPointerCapture(e.pointerId)) {
+        return
+      }
+      x = e.clientX
+      if (raf) {
+        return
+      }
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        this.setPanels(
+          which === 'tree' ? { tw: x } : { iw: window.innerWidth - x },
+          false
+        )
+      })
+    })
+    const end = (): void => {
+      if (!grip.classList.contains('drag')) {
+        return
+      }
+      grip.classList.remove('drag')
+      this.ui.classList.remove('resizing')
+      this.setPanels({})
+    }
+    grip.addEventListener('pointerup', end)
+    grip.addEventListener('lostpointercapture', end)
+    grip.addEventListener('dblclick', () =>
+      this.setPanels(which === 'tree' ? { tree: false } : { insp: false })
+    )
+    const label = which === 'tree' ? 'Layers' : 'Inspector'
+    const rail = h(
+      'button',
+      {
+        class: 'rail',
+        type: 'button',
+        title: `Expand the ${which === 'tree' ? 'element tree' : 'inspector'}`
+      },
+      icon(which === 'tree' ? 'panelLeft' : 'panelRight', 14),
+      h('span', { class: 'rlabel', text: label })
+    )
+    rail.addEventListener('click', () =>
+      this.setPanels(which === 'tree' ? { tree: true } : { insp: true })
+    )
+    panel.append(grip, rail)
   }
 
   /** The list of changes against the saved file, under its chip. */
@@ -700,6 +868,21 @@ class OnPageEditor implements Editor {
       this.s.autoReplay = !this.s.autoReplay
       this.menu.hidden = true
     })
+    const push = h(
+      'button',
+      {
+        type: 'button',
+        role: 'menuitemcheckbox',
+        'aria-checked': this.prefs.push,
+        title: 'Lay the page out between the panels; off, they cover its edges'
+      },
+      this.prefs.push ? icon('check', 14) : h('span', { class: 'i' }),
+      h('span', { text: 'Push the page aside' })
+    )
+    push.addEventListener('click', () => {
+      this.menu.hidden = true
+      this.setPanels({ push: !this.prefs.push })
+    })
     const live = this.s.live()
     this.menu.replaceChildren(
       h('div', { class: 'mlabel', text: 'File' }),
@@ -716,6 +899,9 @@ class OnPageEditor implements Editor {
       h('div', { class: 'mlabel', text: 'Preview' }),
       replay,
       h('div', { class: 'msep' }),
+      h('div', { class: 'mlabel', text: 'Panels' }),
+      push,
+      h('div', { class: 'msep' }),
       ...(live
         ? [
             item('copy', 'Copy config', () => {
@@ -729,7 +915,7 @@ class OnPageEditor implements Editor {
     const r = this.moreBtn.getBoundingClientRect()
     Object.assign(this.menu.style, {
       top: `${r.bottom + 6}px`,
-      left: `${Math.max(8, r.right - 200)}px`
+      left: `${Math.max(8, Math.min(r.right - 200, window.innerWidth - 228))}px`
     })
     this.menu.hidden = false
   }
@@ -997,6 +1183,8 @@ class OnPageEditor implements Editor {
     })
     if (text !== undefined && box.firstElementChild) {
       box.firstElementChild.textContent = text
+      // Under the bar: the label goes inside the box.
+      box.classList.toggle('lin', r.top - 22 < BAR)
     }
     box.hidden = false
   }
@@ -1033,6 +1221,22 @@ class OnPageEditor implements Editor {
     this.popKey = ''
     this.freshSel = true
     this.refresh(true)
+    if (isEl(s)) {
+      this.flash()
+    }
+  }
+
+  /** A pulse on the selection's outline and a moment of dimming around
+   * it, so a new selection is easy to find. */
+  private flash(): void {
+    for (const [n, cls] of [
+      [this.selBox, 'pulse'],
+      [this.spot, 'on']
+    ] as const) {
+      n.classList.remove(cls)
+      void n.offsetWidth
+      n.classList.add(cls)
+    }
   }
 
   /** Select `el` and scroll it into view when it's off screen. */
@@ -1067,6 +1271,29 @@ class OnPageEditor implements Editor {
   private placeSelection(): void {
     const el = isEl(this.sel) ? this.sel.el : null
     this.place(this.selBox, el, el ? labelOf(el) : undefined)
+    // The dimming: four rects around a hole over the selection (a
+    // clip-path over a WebGPU canvas didn't always paint).
+    if (el?.isConnected) {
+      const r = el.getBoundingClientRect()
+      const l = Math.max(0, r.left - 2)
+      const t = Math.max(0, r.top - 2)
+      const rr = r.right + 2
+      const b = r.bottom + 2
+      const rects = [
+        { left: '0', top: '0', right: '0', height: `${t}px` },
+        { left: '0', top: `${b}px`, right: '0', bottom: '0' },
+        { left: '0', top: `${t}px`, width: `${l}px`, height: `${b - t}px` },
+        { left: `${rr}px`, top: `${t}px`, right: '0', height: `${b - t}px` }
+      ]
+      rects.forEach((s, i) => {
+        const d = this.spot.children[i] as HTMLElement
+        d.style.cssText = ''
+        Object.assign(d.style, s)
+      })
+      this.spot.hidden = false
+    } else {
+      this.spot.hidden = true
+    }
   }
 
   // The tree (left).
@@ -1086,7 +1313,7 @@ class OnPageEditor implements Editor {
       this.autoAdd = true
       this.select({ page: true })
       if (!this.showInsp) {
-        this.setPanels(this.showTree, true)
+        this.setPanels({ insp: true })
       }
     })
     this.treeFilter.addEventListener('input', () => this.renderTree())
