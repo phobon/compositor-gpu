@@ -117,6 +117,20 @@ id). The author updates the array (directly or by tween) and marks it
 dirty; the runtime uploads the used prefix. A `simulate` compute hook
 keeps particle state on the GPU (built in M3b).
 
+### Quads and Follow — geometry from an element's frame
+
+Two helpers over Layers (contract: src/fx/README.md "Quads and Follow").
+`fx.quads({ schema })` describes each instance with a TypeGPU struct: the
+stride, the packing (`set(i, { corners, color })`) and a WGSL loader
+(`quadLoader(schema)`) come from it, and a struct with `corners` draws
+solid quads with default hooks. `fx.follow(el, cb)` calls back with the
+element's frame whenever it changes, before layers upload: its box,
+affine and, with `depth`, its 3D linear chain, so `project(x, y, z)`
+places points off the element's plane (orthographic). The chain is read
+by the reader for the elements asked about (`graph.depth`,
+`SceneReader.depth`, `ElNode.depth`, `Target.depth`;
+`dom/transform3d.ts`), not for every element: the mirror itself stays 2D.
+
 ### Params
 
 Every primitive declares a schema and exposes a plain object:

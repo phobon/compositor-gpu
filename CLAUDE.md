@@ -421,7 +421,14 @@ and Slug shaders are templates around `mat_vertex`/`mat_fragment`
 records are tagged with a material id by `Scene.assign` before each batch
 build and batches never mix materials; material pipelines compile async
 and fall back to the default pipeline until ready or on error (a
-`hold` material's records aren't drawn until ready instead). Layers draw at `extra` entries of `scene.batches` (anchors
+`hold` material's records aren't drawn until ready instead). `fx.quads` (`fx/quads.ts`: a Layer
+whose instances are a TypeGPU struct; `set()`, `quadLoader`, default
+hooks from a `corners` field) and `fx.follow` (`fx/follow.ts`: a callback
+with an element's frame when it changes, run before the layers' frames;
+`project(x, y, z)` from `Target.depth`, the 3D linear chain the reader
+keeps only for elements in `SceneReader.depth`, via `graph.depth`;
+`dom/transform3d.ts`, unit-tested in test/unit/transform3d.test.ts and
+fx_quads.test.ts). Layers draw at `extra` entries of `scene.batches` (anchors
 resolved by `Scene.anchors` at every batch build; `graph.addLayer`); a
 region pass isolates its element (`graph.isolate` → `SceneReader.isolated`
 → a group with `region` set, composited by its `RegionHandler`). It

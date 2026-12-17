@@ -788,6 +788,19 @@ export async function createCompositor(
       }
       updateIsolation(el, rid)
     },
+    depth(el, on) {
+      const n = (reader.depth.get(el) ?? 0) + (on ? 1 : -1)
+      if (n > 0) {
+        reader.depth.set(el, n)
+      } else {
+        reader.depth.delete(el)
+      }
+      if (on && n === 1) {
+        pinRead(el)
+        isolationScopes.add(el)
+        scheduler.request()
+      }
+    },
     transform(el, t) {
       const id = regionIds.get(el)
       if (!t && (id === undefined || !renderer.transforms.has(id))) {

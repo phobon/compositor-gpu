@@ -14,6 +14,13 @@ import { reportShaderErrors } from '../util/log'
 import { EffectsClock } from './clock'
 import { createComposer } from './compose'
 import {
+  createFollow,
+  type Follow,
+  type FollowFrame,
+  type FollowOptions,
+  type FollowState
+} from './follow'
+import {
   createLayer,
   inertLayer,
   type Layer,
@@ -43,6 +50,13 @@ import {
   type PointerOverride,
   PointerTracker
 } from './pointer'
+import {
+  createQuads,
+  type QuadItem,
+  type QuadSchema,
+  type Quads,
+  type QuadsOptions
+} from './quads'
 import { createReducedMotion } from './reduced_motion'
 import { type FieldSource, type Sdf, SdfField, type SdfOptions } from './sdf'
 import { MaskField } from './sdf_mask'
@@ -180,6 +194,21 @@ export interface Effects {
   transition<S extends ParamSchema>(opts: TransitionOptions<S>): Transition<S>
   /** Instanced quads drawn in paint order (see LayerOptions). */
   layer<S extends ParamSchema>(opts: LayerOptions<S>): Layer<S>
+  /** A Layer whose quads are a TypeGPU struct, written with `set()`;
+   * with a `corners` field it draws solid quads with no shader (see
+   * QuadsOptions). */
+  quads<
+    Q extends QuadSchema = typeof QuadItem,
+    S extends ParamSchema = ParamSchema
+  >(opts: QuadsOptions<Q, S>): Quads<Q, S>
+  /** Call `cb` with `el`'s frame (box, affine, 3D chain, `project`) on
+   * the next frame and whenever it changes, before layers upload (see
+   * FollowFrame). Nothing is called without WebGPU. */
+  follow(
+    el: Target | Element,
+    cb: (f: FollowFrame) => void,
+    opts?: FollowOptions
+  ): Follow
   /** Re-shade a target's mirrored records (see MaterialOptions). */
   material<S extends ParamSchema>(opts: MaterialOptions<S>): Material<S>
   /** The (cached) Target for `el`. */
@@ -414,6 +443,12 @@ function inertEffects(): Effects {
     },
     onReducedMotion: (cb) => reduced.subscribe(cb),
     layer: (opts) => inertLayer(opts),
+    quads: (opts) => createQuads(opts, (o) => inertLayer(o)),
+    follow: (el) => ({
+      target: targetOf(el, cache, null),
+      refresh() {},
+      destroy() {}
+    }),
     material: (opts) => inertMaterial(opts, targetOf(opts.target, cache, null)),
     target: (el) => targetOf(el, cache, null),
     glyphGhost: () => null,
@@ -578,6 +613,7 @@ function buildEffects(compositor: Compositor): Effects {
     graph.isolate(el, h)
   }
   const layers: LayerState[] = []
+  const follows: FollowState[] = []
   const materials: MaterialState[] = []
   const transforms: Transform[] = []
   const motions: Motion[] = []
@@ -1071,6 +1107,10 @@ function buildEffects(compositor: Compositor): Effects {
         if (node) {
           f.check(contentKey(node, (el) => graph.imageOf(el)?.width ?? 0))
         }
+      }
+      // Before the layers: callbacks write the data they upload.
+      for (const f of follows.slice()) {
+        f.frame()
       }
       for (const l of layers) {
         l.frame(ctx)
@@ -1665,6 +1705,27 @@ function buildEffects(compositor: Compositor): Effects {
       layers.push(s)
       return s.handle as unknown as Layer<S>
     },
+    quads(opts) {
+      return createQuads(opts, (o) => fx.layer(o))
+    },
+    follow(el, cb, opts = {}) {
+      const target = targetOf(el, targetCache, graph)
+      if (destroyed) {
+        return { target, refresh() {}, destroy() {} }
+      }
+      const s = createFollow(target, cb, opts, {
+        askDepth: (on) => graph.depth(target.el, on),
+        wake: () => graph.requestFrame(),
+        remove: (st) => {
+          const i = follows.indexOf(st)
+          if (i !== -1) {
+            follows.splice(i, 1)
+          }
+        }
+      })
+      follows.push(s)
+      return s.handle
+    },
     material<S extends ParamSchema>(opts: MaterialOptions<S>): Material<S> {
       const target = targetOf(opts.target, targetCache, graph)
       if (destroyed) {
@@ -1853,6 +1914,10 @@ function buildEffects(compositor: Compositor): Effects {
       }
       passes.length = 0
       regionHandlers.clear()
+      for (const f of [...follows]) {
+        f.handle.destroy()
+      }
+      follows.length = 0
       for (const l of [...layers]) {
         l.handle.destroy()
       }

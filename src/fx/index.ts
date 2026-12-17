@@ -3,6 +3,8 @@
 // work.
 import '../util/env'
 
+export type { Affine } from '../dom/transform'
+export type { Mat3 } from '../dom/transform3d'
 export type { MaterialKind } from '../gpu/material'
 export {
   applyConfig,
@@ -28,6 +30,12 @@ export {
   type Pass,
   type PassOptions
 } from './effects'
+export {
+  type Follow,
+  type FollowFrame,
+  type FollowOptions,
+  followFrame
+} from './follow'
 export { gpu, type Hook, MatIn, Quad } from './gpu'
 export {
   LAYER_FX_BYTES,
@@ -180,6 +188,14 @@ export {
   type VignetteSchema,
   vignette
 } from './presets/vignette'
+export {
+  QuadItem,
+  type QuadSchema,
+  type Quads,
+  type QuadsOptions,
+  type QuadValue,
+  quadLoader
+} from './quads'
 export {
   type EffectDef,
   type EffectHandle,

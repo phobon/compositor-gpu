@@ -75,6 +75,12 @@ import {
   solveTranslation,
   solveWidthGivenHeight
 } from './transform'
+import {
+  type ChainLink,
+  chainLinear3,
+  type Mat3,
+  ownLinear3
+} from './transform3d'
 
 // The reader: the only place DOM layout and computed style are read.
 //
@@ -201,6 +207,9 @@ export interface ElNode {
   pseudo?: boolean
   /** Border-box local size + affine to the node's space (Targets). */
   place?: Placement
+  /** The 3D linear part, local box -> view (transform3d.ts), for an
+   * element effects asked depth of (SceneReader.depth). */
+  depth?: Mat3
   /** Region id when isolated for a region effect (SceneReader.isolated). */
   region?: number
   /** With `region`: the clip its ancestors apply to it (null for a fixed
@@ -481,6 +490,9 @@ export class SceneReader {
   /** Elements isolated for region effects, by region id (gpu/graph.ts
    * `isolate`). Read on the next read; changing it needs a full read. */
   readonly isolated = new Map<Element, number>()
+  /** Elements whose 3D linear chain effects read (Target.depth), by
+   * count of askers (gpu/graph.ts `depth`): kept on their nodes. */
+  readonly depth = new Map<Element, number>()
   /** Lazy reads (docs/LAZY_READ.md): the doc-space rows reads cover this
    * frame, and how far outside them an element's subtree must lie to be
    * deferred; null reads everything. */
@@ -1418,6 +1430,9 @@ export class SceneReader {
       node.region = region
       node.regionClip = clip
     }
+    if (this.depth.size > 0 && this.depth.has(el)) {
+      node.depth = depthOf(el)
+    }
     if (hold) {
       node.holdGroup = true
     }
@@ -1838,6 +1853,21 @@ function ancestorsMakeContext(root: Element): boolean {
     }
   }
   return false
+}
+
+/** `el`'s 3D linear chain to the view: its own transform and its
+ * ancestors' up to <html>, flattened where one doesn't preserve 3D. Reads
+ * computed style (the read phase's, so it costs no layout). */
+function depthOf(el: Element): Mat3 {
+  const links: ChainLink[] = []
+  for (let p: Element | null = el; p; p = p.parentElement) {
+    const s = getComputedStyle(p)
+    links.push({
+      own: isTransformable(p, s.display) ? ownLinear3(s) : null,
+      preserve3d: s.transformStyle === 'preserve-3d'
+    })
+  }
+  return chainLinear3(links)
 }
 
 /** The linear part of the transforms on the root's ancestors (null:

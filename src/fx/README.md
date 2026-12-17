@@ -266,6 +266,7 @@ const t = fx.target(el)              // cached per element
 const ts = fx.targets('section img') // under document, or a root
 t.found / t.rect / t.local / t.xform / t.space / t.radius / t.glyphs
 t.image                              // { width, height } | null
+t.depth                              // 3D linear part (see Follow) | null
 t.version                            // changes when it re-resolves
 ```
 
@@ -419,6 +420,79 @@ range. The clip is not applied: discard outside `glyph_clip(k)` to
 clip. Ligatures draw on their first component (the others are empty).
 To replace the mirrored text, pair the layer with a material on the
 same target whose fragment returns `vec4f(0.0)`.
+
+## Quads and Follow
+
+Two helpers over Layers for geometry built from an element's frame.
+
+**`fx.quads`** is a Layer whose instances are a TypeGPU struct instead
+of hand-packed floats:
+
+```ts
+const Side = d.struct({ corners: d.arrayOf(d.vec2f, 4), color: d.vec4f })
+const sides = fx.quads({
+  name: 'sides', count: 5,
+  schema?: Side,                     // default QuadItem (this struct)
+  vertex?: hook, fragment?: hook,    // defaults below
+  ...                                // any other LayerOptions
+})
+sides.set(i, { corners: [tl, tr, bl, br], color: [r, g, b, a] })
+sides.clear(i?)                      // zero one quad (or all): not drawn
+sides.layer / sides.stride / sides.count
+```
+
+Fields are f32, vec2f-vec4f and fixed-size arrays of them; the struct
+gives the stride and each field's place in `layer.data` (WGSL alignment:
+a vec3f takes four floats). `set()` takes any of the fields as numbers or
+arrays (a TypeGPU vector works too) and marks that quad for upload;
+fields left out keep their values. With a `corners: array<vec2f, 4>`
+field the default vertex hook draws the shape between the four corners
+(top-left, top-right, bottom-left, bottom-right, layer space), `uv` the
+corner, `color` and `extra` from fields of those names (vec4f); the
+default fragment returns `color` premultiplied. So a solid quad needs no
+shader. A custom tgpu.fn hook loads instance `i` as the struct with
+`quadLoader(schema)`:
+
+```ts
+const load = quadLoader(Side)
+const vertex = tgpu.fn([d.u32, d.vec2f], Quad)((i, corner) => {
+  'use gpu'
+  const q = load(i)
+  ...
+})
+```
+
+**`fx.follow(el, cb, { depth? })`** calls `cb(frame)` on the next frame
+and whenever the element's geometry changes (box, affine, space and,
+with depth, its 3D chain), before layers upload, so what it writes into a
+Quads draws the same frame. `follow.refresh()` calls it again for inputs
+of your own (a thickness setting); `destroy()` ends it. The frame:
+
+```ts
+f.found                    // false: no node in the mirror, draw nothing
+f.local                    // { w, h }: the untransformed box
+f.xform / f.space          // local -> space affine (Target.xform)
+f.project(x, y, z = 0)     // local point -> space, CSS px
+f.toView(x, y, z)          // local direction -> view (x right, y down,
+                           //   z toward the viewer)
+f.normal                   // the element's plane normal in view space
+f.faces(x, y, z)           // does a surface with this local normal face
+                           //   the viewer?
+f.depth                    // the 3×3 itself (Target.depth)
+```
+
+`depth` (default true) keeps the element's 3D linear chain (its own
+transform and its ancestors', flattened where a parent has no
+`transform-style: preserve-3d` and a transform above it), so `project`
+can place points off the element's plane: the view is orthographic
+(perspective is ignored, as the mirror draws it). It costs a
+computed-style walk up the element's ancestors on each read of it.
+
+Building a solid: put its faces in local space (z out of the element
+toward the viewer at rest), `project` their corners, and draw only those
+`faces()` accepts: a closed convex shape then needs no sorting. Light
+with `toView(normal)`. `/lab/stack` on phobon.io extrudes plates this
+way (an underside and four sides per plate).
 
 ## Materials
 

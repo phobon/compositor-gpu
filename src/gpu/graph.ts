@@ -221,6 +221,10 @@ export interface RenderGraph {
   /** Render `el`'s subtree as one group composited by `handler` (null
    * ends it). Takes effect on the next read, which this schedules. */
   isolate(el: Element, handler: RegionHandler | null): void
+  /** Keep `el`'s 3D linear chain on its node (ElNode.depth, read by
+   * Target.depth) while asked; counted, so each `true` needs a `false`.
+   * The first ask schedules a read of `el`. */
+  depth(el: Element, on: boolean): void
   /** Composite `el`'s subtree as one group through `t` (null ends it).
    * Starting or ending takes effect on the next read, which this
    * schedules; later changes to `t` only need requestFrame. A region

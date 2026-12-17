@@ -1,3 +1,4 @@
+import type { Mat3 } from '../dom/transform3d'
 import type { ElNode } from '../dom/tree'
 import type { RenderGraph } from '../gpu/graph'
 import type { Affine, Corners, GlyphRun, Rect } from '../scene/records'
@@ -32,6 +33,11 @@ export interface Target {
   readonly xform: Affine
   /** 'viewport' inside a `position: fixed` subtree, else 'doc'. */
   readonly space: 'doc' | 'viewport'
+  /** The 3D linear part from the local box to the view (column-major
+   * 3×3: the images of local x, y and z; x right, y down, z toward the
+   * viewer), orthographic. Null unless something asked for it (fx.follow
+   * with depth) or before the read that follows the ask. */
+  readonly depth: Mat3 | null
   /** Border radii (tl, tr, br, bl), horizontal, CSS px, from the
    * element's own box; zeros when it paints none. */
   readonly radius: Corners
@@ -138,6 +144,9 @@ export function createTarget(el: Element, graph: RenderGraph | null): Target {
     },
     get space() {
       return resolve()?.space ?? 'doc'
+    },
+    get depth() {
+      return resolve()?.depth ?? null
     },
     get radius() {
       const n = resolve()
