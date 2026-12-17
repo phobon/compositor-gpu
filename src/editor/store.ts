@@ -138,13 +138,13 @@ export class FileStore {
   }
 
   /** Pick where to write `c`, and write it. False when cancelled. */
-  async saveAs(c: FxConfig): Promise<boolean> {
+  async saveAs(c: FxConfig, suggested?: string): Promise<boolean> {
     const w = globalThis as PickerWindow
     let h: PermissionHandle | undefined
     try {
       h = await w.showSaveFilePicker?.({
         types: TYPES,
-        suggestedName: this.name ?? 'fx.config.json'
+        suggestedName: this.name ?? suggested ?? 'fx.config.json'
       })
     } catch {
       return false

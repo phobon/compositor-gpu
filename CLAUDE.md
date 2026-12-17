@@ -209,12 +209,16 @@ edits the page's config effects (`applyConfig`, `fx/config.ts`; effects
 by id from `fx/registry.ts`) on the page. `mountEditor(compositor)`
 (memoised; opens with `?edit` or Alt+E; the provider's `editor` prop):
 index.ts (the UI: toolbar, select-by-default overlay with Space or
-Preview to use the page, outlines, the popover inspector, the ⌘K
-palette), session.ts (config, undo, saving, `graph.inspect()`),
-cards.ts (effect cards), form.ts (controls), edits.ts / file.ts /
-pick.ts (pure, unit-tested), store.ts (File System Access, IndexedDB,
-drafts). The tools share one look: `src/util/ui_css.ts` (`UI_TOKENS`,
-`UI_BASE`), used by the editor, devtools and viewer CSS; DialKit takes
+Preview to use the page, outlines, the tree docked left and the
+inspector right, the ⌘K palette), session.ts (config, undo, saving,
+previews: tryEffect, compare, changes, replay; `graph.inspect()`),
+cards.ts (effect cards, the hover-to-try add list), form.ts
+(controls), edits.ts / file.ts / pick.ts / tree.ts (pure,
+unit-tested), dev_file.ts (the page's `file` through
+`compositor-gpu/vite`, `src/vite/`: `configWriter()`, a dev-only Vite
+plugin), store.ts (File System Access, IndexedDB, drafts). The tools
+share one look: `src/util/ui_css.ts` (`UI_TOKENS`, `UI_BASE`), used by
+the editor, devtools and viewer CSS; DialKit takes
 it through `applyDialsTheme()`.
 `profile.filmstrip()` (profile/filmstrip.ts) copies the canvas in the
 frame's own task, from Profiler.push via `ProfileHost.view()`: a WebGPU

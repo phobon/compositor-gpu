@@ -1157,7 +1157,10 @@ format the devtools editor will save:
 import { applyConfig, createEffects } from 'compositor-gpu/fx'
 import config from './fx.config.json'
 
-const live = applyConfig(fx, config)  // { root?: ParentNode }
+const live = applyConfig(fx, config, {
+  root,                          // where matches are looked up
+  file: 'src/fx/fx.config.json'  // where the editor saves (below)
+})
 live.update(next)        // diff by id; an equal config does nothing
 live.fire('hero-light', 'pointerenter')
 live.get('hero-light')   // handles: params, enabled, destroy()
@@ -1177,9 +1180,20 @@ trigger mid-tween starts from the current values, springs keep their
 velocity (`fx/tween.ts`, `Animator`). Under reduced motion tweens land
 at once. Code can still drive a config effect through `live.get(id)`.
 
-The editor (`compositor-gpu/editor`) writes the file the page imports. Let the page
-take the new file without a reload (`update()` with the config it
-already runs does nothing), or every save reloads the page:
+The editor (`compositor-gpu/editor`) writes the file the page imports.
+Name it with `file` (relative to the dev server's root) and add the dev
+server's endpoint, and saving writes that file with no picker; without
+it the editor asks for a file:
+
+```ts
+// vite.config.ts
+import { configWriter } from 'compositor-gpu/vite'
+export default defineConfig({ plugins: [configWriter()] })
+```
+
+Let the page take the new file without a reload (`update()` with the
+config it already runs does nothing, and one the editor just wrote is
+ignored, `live.expect()`), or every save reloads the page:
 
 With React, `useFxConfig(config)` (`compositor-gpu/react`) does this:
 each new config object it renders with goes to `update()`.

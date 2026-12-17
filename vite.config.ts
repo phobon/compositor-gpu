@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import typegpu from 'unplugin-typegpu/vite'
 import { defineConfig } from 'vite'
 import dts from 'vite-plugin-dts'
+import { configWriter } from './src/vite'
 
 // Two modes:
 //   `vite`        → dev server for the playground (root = ./playground)
@@ -11,14 +12,17 @@ import dts from 'vite-plugin-dts'
 //                   (dist/react.js), `compositor-gpu/dials`
 //                   (dist/dials.js), `compositor-gpu/debug`
 //                   (dist/debug.js), `compositor-gpu/devtools`
-//                   (dist/devtools.js) and `compositor-gpu/editor`
-//                   (dist/editor.js), sharing chunks
+//                   (dist/devtools.js), `compositor-gpu/editor`
+//                   (dist/editor.js), sharing chunks, and
+//                   `compositor-gpu/vite` (dist/vite.js, Node: the
+//                   editor's dev-server endpoint)
 export default defineConfig(({ command }) => {
   if (command === 'serve') {
     return {
       root: 'playground',
       // JS-bodied ('use gpu') tgpu.fn in the fx playground.
-      plugins: [typegpu({})],
+      // configWriter: the editor saves fx.config.json without a picker.
+      plugins: [typegpu({}), configWriter()],
       resolve: { alias: { '@': resolve(import.meta.dirname, 'src') } },
       server: { open: true }
     }
@@ -36,7 +40,8 @@ export default defineConfig(({ command }) => {
           dials: resolve(import.meta.dirname, 'src/dials/index.ts'),
           debug: resolve(import.meta.dirname, 'src/debug/index.ts'),
           devtools: resolve(import.meta.dirname, 'src/devtools/index.ts'),
-          editor: resolve(import.meta.dirname, 'src/editor/index.ts')
+          editor: resolve(import.meta.dirname, 'src/editor/index.ts'),
+          vite: resolve(import.meta.dirname, 'src/vite/index.ts')
         },
         formats: ['es'],
         fileName: (_format, name) =>
@@ -45,7 +50,14 @@ export default defineConfig(({ command }) => {
       rollupOptions: {
         // keep heavy deps external so host apps dedupe them; react and
         // dialkit are optional peers
-        external: ['typegpu', 'opentype.js', 'react', /^dialkit(\/|$)/]
+        external: [
+          'typegpu',
+          'opentype.js',
+          'react',
+          /^dialkit(\/|$)/,
+          /^node:/,
+          'vite'
+        ]
       },
       sourcemap: true,
       target: 'esnext'

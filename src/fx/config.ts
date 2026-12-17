@@ -92,6 +92,10 @@ export interface ConfigOptions {
   /** Where matches are looked up. Default document. */
   root?: ParentNode
   clock?: ConfigClock
+  /** The file the config was loaded from, relative to the dev server's
+   * root (e.g. 'src/fx/fx.config.json'): the editor writes it through
+   * `compositor-gpu/vite` instead of asking for a file. */
+  file?: string
 }
 
 /** One created effect (the editor lists them). */
@@ -109,6 +113,12 @@ export interface LiveConfig {
   readonly config: FxConfig
   /** Bumped by every update() or resolve() that changed something. */
   readonly version: number
+  /** ConfigOptions.file. */
+  readonly file?: string
+  /** The editor is about to write `config` to the file: an update()
+   * that brings an equal config back (the file's hot reload) is ignored,
+   * so it can't undo edits made since the write. */
+  expect(config: FxConfig): void
   /** Every created effect, page effects first, in config order. */
   instances(): ConfigInstance[]
   /** Apply `config`: effects whose entry is unchanged keep running as
@@ -239,6 +249,8 @@ export function applyConfig(
   let raf = 0
   let destroyed = false
   let version = 0
+  // Configs the editor wrote, oldest first (LiveConfig.expect).
+  const echoes: FxConfig[] = []
 
   // Media queries named by effects, each re-resolving on a change.
   const queries = new Map<string, MediaQueryList>()
@@ -551,6 +563,11 @@ export function applyConfig(
       current = next
       return
     }
+    const echo = force ? -1 : echoes.findIndex((e) => same(e, next))
+    if (echo >= 0) {
+      echoes.splice(0, echo + 1)
+      return
+    }
     // A forced pass (resolve()) that finds nothing new keeps the version.
     let touched = !force
     if (next.version !== 1) {
@@ -647,6 +664,13 @@ export function applyConfig(
     },
     get version() {
       return version
+    },
+    file: opts.file,
+    expect(c) {
+      echoes.push(c)
+      if (echoes.length > 8) {
+        echoes.shift()
+      }
     },
     instances() {
       const out: ConfigInstance[] = []

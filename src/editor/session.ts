@@ -2,8 +2,9 @@ import type { ConfigInstance, FxConfig, LiveConfig, Match } from '../fx/config'
 import type { EffectDef } from '../fx/registry'
 import type { InspectedElement } from '../gpu/graph'
 import type { Compositor } from '../types'
+import { devRead, devWrite } from './dev_file'
 import { addEffect, History, uniqueId } from './edits'
-import { describeDiff, diffConfigs } from './file'
+import { type ConfigDiff, describeDiff, diffConfigs } from './file'
 import { selectorFor, suggestName } from './pick'
 import { download, FileStore, upload } from './store'
 
@@ -26,7 +27,15 @@ export interface Banner {
 
 /** Autosave after the last change, ms. */
 const AUTOSAVE_MS = 300
+/** A trigger edit replays it after this long without another, ms. */
+const REPLAY_MS = 350
+
+const same = (a: unknown, b: unknown): boolean =>
+  JSON.stringify(a) === JSON.stringify(b)
+
+export type FileState = 'none' | 'needs-permission' | 'ready' | 'warn'
 const AUTOSAVE_KEY = 'compositor-gpu:edit-autosave'
+const REPLAY_KEY = 'compositor-gpu:edit-replay'
 
 export const countOf = (sel: string): number => {
   try {
@@ -42,9 +51,22 @@ export class EditSession {
   readonly store = new FileStore()
   dirty = false
   liveIndex = 0
+  /** The page's file (LiveConfig.file), written through the dev server
+   * (compositor-gpu/vite); null without the plugin or a file. */
+  dev: { file: string; imported: boolean } | null = null
+  /** What the file holds (last read or written), else the config the
+   * page had when the editor first saw it: what Compare shows and the
+   * changes are counted against. */
+  baseline: FxConfig | null = null
+  private seen: LiveConfig | null = null
+  /** An effect shown while hovering it in the add list (tryEffect). */
+  private trial: { before: FxConfig; id: string } | null = null
+  /** The edited config while Compare shows the baseline. */
+  private stash: FxConfig | null = null
   private loading: Promise<Mods> | null = null
   private restored: Promise<void> | null = null
   private saveTimer: ReturnType<typeof setTimeout> | undefined
+  private replayTimer: ReturnType<typeof setTimeout> | undefined
   private readonly listeners = new Set<() => void>()
   /** Set by the UI. */
   status: (s: string) => void = () => {}
@@ -61,7 +83,8 @@ export class EditSession {
       import('../fx/effects')
     ]).then(([config, registry, effects]) => {
       this.mods = { config, registry, effects }
-      this.restored ??= this.restore()
+      this.restored ??= this.store.restore()
+      this.watch()
       this.emit()
       return this.mods
     })
@@ -123,6 +146,23 @@ export class EditSession {
     )
   }
 
+  /** The config being edited: the page's, apart from a preview. */
+  edited(): FxConfig | null {
+    return this.stash ?? this.trial?.before ?? this.live()?.config ?? null
+  }
+
+  /** Called by the UI's refresh: picks up a config applied since. */
+  watch(): void {
+    const live = this.live()
+    if (!this.mods || live === this.seen) {
+      return
+    }
+    this.seen = live
+    if (live) {
+      void this.attach(live)
+    }
+  }
+
   // Editing.
 
   commit(next: FxConfig, coalesce?: string): void {
@@ -130,12 +170,15 @@ export class EditSession {
     if (!live) {
       return
     }
+    this.endPreviews()
+    this.baseline ??= live.config
     this.history.push(live.config, coalesce, performance.now())
     live.update(next)
     this.changed()
   }
 
   undo(): void {
+    this.endPreviews()
     const live = this.live()
     const prev = live && this.history.undo(live.config)
     if (live && prev) {
@@ -145,6 +188,7 @@ export class EditSession {
   }
 
   redo(): void {
+    this.endPreviews()
     const live = this.live()
     const next = live && this.history.redo(live.config)
     if (live && next) {
@@ -160,6 +204,7 @@ export class EditSession {
 
   /** Add effect `def` to `el` (null: the page); returns its id. */
   add(def: EffectDef, el: Element | null): string | null {
+    this.endTry()
     const live = this.live()
     if (!live) {
       return null
@@ -172,6 +217,92 @@ export class EditSession {
       addEffect(live.config, el ? this.matchFor(el) : null, def.id, id)
     )
     return id
+  }
+
+  // Previews: none of them is an edit (no undo step, draft or save).
+
+  /** Show `def` on `el` (null: the page) until endTry() or add(). */
+  tryEffect(def: EffectDef, el: Element | null): void {
+    const live = this.live()
+    if (!live) {
+      return
+    }
+    this.endCompare()
+    const before = this.trial?.before ?? live.config
+    const id = uniqueId(before, el ? `${suggestName(el)}-${def.id}` : def.id)
+    this.trial = { before, id }
+    live.update(addEffect(before, el ? this.matchFor(el) : null, def.id, id))
+  }
+
+  get trying(): boolean {
+    return this.trial !== null
+  }
+
+  endTry(): void {
+    const t = this.trial
+    if (t) {
+      this.trial = null
+      this.live()?.update(t.before)
+    }
+  }
+
+  get comparing(): boolean {
+    return this.stash !== null
+  }
+
+  /** Show the baseline (the saved file) instead of the edits, or stop. */
+  compare(on: boolean): void {
+    const live = this.live()
+    if (!live) {
+      return
+    }
+    if (on && !this.stash) {
+      this.endTry()
+      const b = this.baseline
+      if (b && !same(b, live.config)) {
+        this.stash = live.config
+        live.update(b)
+      }
+    } else if (!on) {
+      this.endCompare()
+    }
+    this.emit()
+  }
+
+  private endCompare(): void {
+    const s = this.stash
+    if (s) {
+      this.stash = null
+      this.live()?.update(s)
+    }
+  }
+
+  private endPreviews(): void {
+    this.endTry()
+    this.endCompare()
+  }
+
+  /** What the edits change against the baseline. */
+  changes(): ConfigDiff | null {
+    const c = this.edited()
+    const b = this.baseline
+    return c && b ? diffConfigs(b, c) : null
+  }
+
+  /** Back to the baseline (an undoable change). */
+  revertAll(): void {
+    if (this.baseline) {
+      this.commit(this.baseline)
+    }
+  }
+
+  /** Run trigger `n` of effect `id` from rest once its edits settle. */
+  replay(id: string, n: number): void {
+    clearTimeout(this.replayTimer)
+    this.replayTimer = setTimeout(
+      () => this.live()?.fire(id, n, { fromRest: true }),
+      REPLAY_MS
+    )
   }
 
   /** Apply an empty config on a page that has none. */
@@ -203,10 +334,33 @@ export class EditSession {
     } catch {
       // Storage blocked.
     }
-    if (on && this.dirty) {
+    if (on && this.dirty && this.canWrite()) {
       this.scheduleSave()
     }
     this.emit()
+  }
+
+  /** Run a trigger again after each edit of it (replay()). */
+  get autoReplay(): boolean {
+    try {
+      return localStorage.getItem(REPLAY_KEY) !== '0'
+    } catch {
+      return true
+    }
+  }
+
+  set autoReplay(on: boolean) {
+    try {
+      localStorage.setItem(REPLAY_KEY, on ? '1' : '0')
+    } catch {
+      // Storage blocked.
+    }
+    this.emit()
+  }
+
+  /** A save needs no picker or permission prompt. */
+  private canWrite(): boolean {
+    return this.dev !== null || this.store.state === 'ready'
   }
 
   /** After every change: a draft, then the file (autosave). */
@@ -216,7 +370,7 @@ export class EditSession {
     if (live) {
       this.store.saveDraft(live.config)
     }
-    if (this.autosave && this.store.state === 'ready') {
+    if (this.autosave && this.canWrite()) {
       this.scheduleSave()
     }
     this.emit()
@@ -229,14 +383,42 @@ export class EditSession {
 
   private async write(): Promise<boolean> {
     const live = this.live()
-    if (!live) {
+    const c = this.edited()
+    if (!live || !c) {
       return false
     }
-    const ok = await this.store.write(live.config)
-    if (ok) {
-      this.dirty = false
+    // The file's hot reload brings `c` back: not a change.
+    live.expect(c)
+    let ok: boolean
+    const dev = this.dev
+    if (dev) {
+      const r = await devWrite(dev.file, c)
+      ok = !!r?.ok
+      if (r?.ok) {
+        dev.imported = !!r.imported
+        this.store.clearDraft()
+        if (!r.imported) {
+          this.banner({
+            text: `Wrote ${dev.file}, but nothing on the page imports it, so a reload won't show the edits. Check the file given to applyConfig.`,
+            actions: { OK: () => {} }
+          })
+        }
+      } else {
+        this.status(
+          `Couldn’t write ${dev.file}${r?.error ? `: ${r.error}` : ''}.`
+        )
+      }
     } else {
-      this.status(`Couldn’t write ${this.store.name ?? 'the file'}.`)
+      ok = await this.store.write(c)
+      if (!ok) {
+        this.status(`Couldn’t write ${this.store.name ?? 'the file'}.`)
+      }
+    }
+    if (ok) {
+      this.baseline = c
+      if (same(this.edited(), c)) {
+        this.dirty = false
+      }
     }
     this.emit()
     return ok
@@ -248,6 +430,12 @@ export class EditSession {
       return
     }
     clearTimeout(this.saveTimer)
+    if (this.dev) {
+      if (await this.write()) {
+        this.status(`Saved ${this.dev.file}.`)
+      }
+      return
+    }
     if (!this.store.supported) {
       download(live.config)
       this.dirty = false
@@ -273,10 +461,17 @@ export class EditSession {
 
   async saveAs(): Promise<void> {
     const live = this.live()
-    if (live && (await this.store.saveAs(live.config))) {
+    const c = this.edited()
+    const want = live?.file?.split('/').pop()
+    if (live && c && (await this.store.saveAs(c, want))) {
       this.dirty = false
+      this.baseline = c
       this.banner(null)
-      this.status(`Saved ${this.store.name}.`)
+      this.status(
+        want && this.store.name !== want
+          ? `Saved ${this.store.name}, but the page loads ${live.file}.`
+          : `Saved ${this.store.name}.`
+      )
     }
     this.emit()
   }
@@ -307,16 +502,35 @@ export class EditSession {
   /** Write a pending change now (the editor closing). */
   flush(): void {
     clearTimeout(this.saveTimer)
-    if (this.dirty && this.store.state === 'ready') {
+    if (this.dirty && this.canWrite()) {
       void this.write()
     }
   }
 
-  private async restore(): Promise<void> {
-    await this.store.restore()
-    const live = this.live()
+  /** A config the editor hadn't seen: find its file, then offer a draft
+   * or the file when they differ from the page. */
+  private async attach(live: LiveConfig): Promise<void> {
+    await this.restored
+    this.baseline = live.config
+    this.dev = null
+    let file: FxConfig | null = null
+    if (live.file) {
+      const r = await devRead(live.file)
+      if (r) {
+        this.dev = { file: live.file, imported: r.imported }
+        file = r.config
+        if (r.config) {
+          this.baseline = r.config
+        } else {
+          this.status(`${live.file}: ${r.error ?? 'unreadable'}`)
+        }
+      }
+    }
+    if (this.seen !== live) {
+      return
+    }
     const d = this.store.draft()
-    if (live && d) {
+    if (d) {
       const diff = describeDiff(diffConfigs(live.config, d.config))
       if (diff) {
         const at = new Date(d.at).toLocaleTimeString()
@@ -331,8 +545,12 @@ export class EditSession {
         this.store.clearDraft()
       }
     }
-    if (this.store.state === 'ready' && !d) {
-      await this.compareFile()
+    if (!d) {
+      if (file) {
+        this.offerFile(file, live.file ?? 'The file')
+      } else if (!this.dev && this.store.state === 'ready') {
+        await this.compareFile()
+      }
     }
     this.emit()
   }
@@ -341,6 +559,7 @@ export class EditSession {
     try {
       const c = await this.store.read()
       if (c) {
+        this.baseline = c
         this.offerFile(c, this.store.name ?? 'The file')
       }
     } catch (e) {
@@ -366,13 +585,14 @@ export class EditSession {
       actions: {
         'Use the file': () => {
           this.commit(c)
+          this.baseline = c
           this.dirty = false
           this.store.clearDraft()
           this.emit()
         },
         'Keep the page': () => {
           this.dirty = true
-          if (this.autosave && this.store.state === 'ready') {
+          if (this.autosave && this.canWrite()) {
             this.scheduleSave()
           }
           this.emit()
@@ -381,10 +601,25 @@ export class EditSession {
     })
   }
 
+  /** The file chip's dot. */
+  fileState(): FileState {
+    return this.dev ? (this.dev.imported ? 'ready' : 'warn') : this.store.state
+  }
+
   /** The file chip's text and title. */
   fileLabel(): { text: string; title: string } {
+    const dev = this.dev
+    if (dev) {
+      return {
+        text: `${dev.file} · ${this.dirty ? 'unsaved' : 'saved'}`,
+        title: dev.imported
+          ? 'Saved through the dev server (compositor-gpu/vite)'
+          : 'Nothing on the page imports this file: a reload won’t show the edits'
+      }
+    }
     const st = this.store.state
     const name = this.store.name ?? ''
+    const file = this.live()?.file
     return {
       text:
         st === 'none'
@@ -395,11 +630,14 @@ export class EditSession {
             ? `${name} · click to allow writing`
             : `${name} · ${this.dirty ? 'unsaved' : 'saved'}`,
       title:
-        st === 'needs-permission'
+        (st === 'needs-permission'
           ? 'The browser asks again after a reload'
           : st === 'ready'
             ? 'The file the edits are written to'
-            : 'Save to choose a file'
+            : 'Save to choose a file') +
+        (file
+          ? `. The page loads ${file}: add configWriter() from compositor-gpu/vite to the dev server to save it without a picker.`
+          : '')
     }
   }
 }

@@ -1,8 +1,12 @@
 // `compositor-gpu/editor` (docs/EDITOR.md): edit the page's effects on
 // the page itself. While open, clicks select (hold Space, or Preview, to
-// use the page); the selection gets a popover inspector beside it; ⌘K
-// lists the page effects, composited elements and actions. Edits go to
-// the page's config (fx/config.ts) and its file (store.ts).
+// use the page); a tree of the page's effects and composited elements is
+// docked on the left and the selection's inspector on the right; ⌘K
+// lists them and the actions. Edits go to the page's config
+// (fx/config.ts) and its file (dev_file.ts through compositor-gpu/vite,
+// else store.ts). Previews: hovering an effect in the add list shows it,
+// holding \ (or Compare) shows the saved file, and an edited trigger
+// replays.
 //
 // Opens with `?edit` in the URL, ⌥E, or the devtools' Edit page button.
 // One editor per compositor (mountEditor is memoised). The UI sits in a
@@ -10,11 +14,12 @@
 
 import type { Compositor } from '../types'
 import { h } from '../util/h'
-import { addPicker, effectCard, type LiveRow } from './cards'
+import { addList, effectCard, type LiveRow } from './cards'
 import { CSS } from './css'
 import { icon } from './icons'
 import { labelOf, selectorFor, suggestName } from './pick'
 import { type Banner, countOf, EditSession } from './session'
+import { filterTree, flatten, nest } from './tree'
 
 export interface EditorOptions {
   /** Open now: default when the URL has `?edit` (not `?edit=0`). */
@@ -31,15 +36,30 @@ export interface Editor {
   destroy(): void
 }
 
-/** The element picked, or a page effect chosen in the palette. */
-type Selection = { el: Element } | { page: string }
+/** The element picked, or the page (its effects; `focus` opens one). */
+type Selection = { el: Element } | { page: true; focus?: string }
 
 const isEl = (s: Selection | null): s is { el: Element } =>
   s !== null && 'el' in s
 
 const MEDIA = new Set(['IMG', 'SVG', 'svg', 'CANVAS', 'VIDEO', 'PICTURE'])
 const REFRESH_MS = 500
-const POP_W = 360
+const PANELS_KEY = 'compositor-gpu:edit-panels'
+
+const docOrder = (a: Element, b: Element): number =>
+  a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+
+/** A number per element, so the tree notices a replaced element. */
+const ids = new WeakMap<Element, number>()
+let nextId = 0
+const idOf = (el: Element): number => {
+  let n = ids.get(el)
+  if (n === undefined) {
+    n = nextId++
+    ids.set(el, n)
+  }
+  return n
+}
 
 const ownText = (el: Element): boolean => {
   for (const n of el.childNodes) {
@@ -184,10 +204,74 @@ class OnPageEditor implements Editor {
     },
     icon('more')
   )
+  private readonly leftBtn = h(
+    'button',
+    {
+      class: 'btn ghost icon',
+      type: 'button',
+      title: 'Show the element tree',
+      'aria-label': 'Element tree'
+    },
+    icon('panelLeft')
+  )
+  private readonly rightBtn = h(
+    'button',
+    {
+      class: 'btn ghost icon',
+      type: 'button',
+      title: 'Show the inspector',
+      'aria-label': 'Inspector'
+    },
+    icon('panelRight')
+  )
+  private readonly compareBtn = h(
+    'button',
+    {
+      class: 'btn ghost sm',
+      type: 'button',
+      title: 'Hold to see the saved file (or hold \\)'
+    },
+    icon('compare', 14),
+    'Compare'
+  )
+  private readonly changesBtn = h('button', {
+    class: 'chg',
+    type: 'button',
+    title: 'What the edits change against the saved file'
+  })
+  private readonly cmpPill = h(
+    'div',
+    { class: 'cmp' },
+    icon('compare', 14),
+    h('span', { text: 'Showing the saved file: release to see your edits' })
+  )
   private readonly menu = h('div', { class: 'menu' })
   private readonly banner = h('div', { class: 'banner' })
   private readonly toast = h('div', { class: 'toast' })
-  private readonly pop = h('div', { class: 'pop' })
+  private readonly pop = h('div', { class: 'pop panel' })
+  private readonly tree = h('div', { class: 'tree panel' })
+  private readonly treeList = h('div', {
+    class: 'tlist',
+    role: 'tree',
+    'aria-label': 'Elements'
+  })
+  private readonly treeFilter = h('input', {
+    type: 'text',
+    class: 'input',
+    placeholder: 'Filter elements and effects',
+    'aria-label': 'Filter elements and effects'
+  })
+  private treeKey = ''
+  private treeRows = new Map<Element | 'page', HTMLElement>()
+  private readonly collapsed = new WeakSet<Element>()
+  private collapseGen = 0
+  /** Scroll the selection's tree row into view on the next render. */
+  private revealSel = false
+  /** Open the add list on the next inspector build. */
+  private autoAdd = false
+  private showTree = true
+  private showInsp = true
+  private compareKey = false
   private readonly pal = h('div', { class: 'pal' })
   private readonly palInput = h('input', {
     type: 'text',
@@ -235,13 +319,22 @@ class OnPageEditor implements Editor {
       this.menu,
       this.banner,
       this.toast,
-      this.pop,
       this.pal
     ]) {
       el.hidden = true
     }
     this.selBox.hidden = true
     this.buildToolbar()
+    this.buildTree()
+    try {
+      const p = JSON.parse(localStorage.getItem(PANELS_KEY) ?? '{}') as {
+        tree?: boolean
+        insp?: boolean
+      }
+      this.setPanels(p.tree ?? true, p.insp ?? true)
+    } catch {
+      this.setPanels(true, true)
+    }
     const kbd = (k: string) => h('kbd', { text: k })
     this.pal.append(
       h('div', { class: 'psearch' }, icon('search'), this.palInput),
@@ -263,8 +356,10 @@ class OnPageEditor implements Editor {
       this.marks,
       this.hoverBox,
       this.selBox,
-      this.toolbar,
+      this.tree,
       this.pop,
+      this.toolbar,
+      this.cmpPill,
       this.menu,
       this.banner,
       this.pal,
@@ -290,6 +385,7 @@ class OnPageEditor implements Editor {
         this.updateHover()
       }
       this.select(this.hovered ? { el: this.hovered } : null)
+      this.revealSel = true
     })
     this.catcher.addEventListener(
       'wheel',
@@ -339,6 +435,8 @@ class OnPageEditor implements Editor {
       return
     }
     this.opened = false
+    this.s.endTry()
+    this.s.compare(false)
     this.s.flush()
     this.ui.hidden = true
     this.closePalette()
@@ -409,7 +507,23 @@ class OnPageEditor implements Editor {
     this.undoBtn.addEventListener('click', () => this.s.undo())
     this.redoBtn.addEventListener('click', () => this.s.redo())
     this.moreBtn.addEventListener('click', () => this.toggleMenu())
+    this.leftBtn.addEventListener('click', () =>
+      this.setPanels(!this.showTree, this.showInsp)
+    )
+    this.rightBtn.addEventListener('click', () =>
+      this.setPanels(this.showTree, !this.showInsp)
+    )
+    // Compare while the button is held.
+    this.compareBtn.addEventListener('pointerdown', (e) => {
+      this.compareBtn.setPointerCapture(e.pointerId)
+      this.s.compare(true)
+    })
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      this.compareBtn.addEventListener(ev, () => this.s.compare(false))
+    }
+    this.changesBtn.addEventListener('click', () => this.toggleChanges())
     this.toolbar.append(
+      this.leftBtn,
       h('span', { class: 'brand' }, icon('layers', 14), 'Effects'),
       h('span', { class: 'sep' }),
       seg,
@@ -417,20 +531,127 @@ class OnPageEditor implements Editor {
       h('span', { class: 'sep' }),
       this.undoBtn,
       this.redoBtn,
+      this.compareBtn,
       h('span', { class: 'sep' }),
+      this.changesBtn,
       this.fileBtn,
       this.saveBtn,
       this.moreBtn,
-      close
+      close,
+      this.rightBtn
     )
     this.setPreview(false)
   }
 
-  private toggleMenu(): void {
-    if (!this.menu.hidden) {
+  private setPanels(tree: boolean, insp: boolean): void {
+    this.showTree = tree
+    this.showInsp = insp
+    this.tree.hidden = !tree
+    this.pop.hidden = !insp
+    this.ui.style.setProperty('--lw', tree ? '296px' : '0px')
+    this.ui.style.setProperty('--rw', insp ? '376px' : '0px')
+    this.leftBtn.setAttribute('aria-pressed', String(tree))
+    this.rightBtn.setAttribute('aria-pressed', String(insp))
+    this.leftBtn.title = `${tree ? 'Hide' : 'Show'} the element tree`
+    this.rightBtn.title = `${insp ? 'Hide' : 'Show'} the inspector`
+    try {
+      localStorage.setItem(PANELS_KEY, JSON.stringify({ tree, insp }))
+    } catch {
+      // Storage blocked.
+    }
+    this.treeKey = ''
+    this.popKey = ''
+    this.refresh(true)
+  }
+
+  /** The list of changes against the saved file, under its chip. */
+  private toggleChanges(): void {
+    if (!this.menu.hidden && this.menu.classList.contains('changes')) {
       this.menu.hidden = true
       return
     }
+    const d = this.s.changes()
+    if (!d) {
+      return
+    }
+    const where = new Map<string, Element | null>()
+    for (const i of this.s.instances()) {
+      if (!where.has(i.id)) {
+        where.set(i.id, i.el)
+      }
+    }
+    const row = (
+      sign: string,
+      cls: string,
+      id: string,
+      what: string
+    ): HTMLElement => {
+      const el = where.get(id)
+      const b = h(
+        'button',
+        { type: 'button', role: 'menuitem', disabled: el === undefined },
+        h('span', { class: `sg ${cls}`, text: sign }),
+        h('span', { class: 'cid', text: id }),
+        h('span', { class: 'hint', text: what })
+      )
+      b.addEventListener('click', () => {
+        this.menu.hidden = true
+        this.openCards.add(id)
+        if (el) {
+          this.reveal(el)
+        } else if (el === null) {
+          this.select({ page: true, focus: id })
+        }
+      })
+      return b
+    }
+    const revert = h('button', {
+      class: 'btn secondary sm',
+      type: 'button',
+      text: 'Revert all'
+    })
+    revert.addEventListener('click', () => {
+      this.menu.hidden = true
+      this.s.revertAll()
+    })
+    const save = h('button', {
+      class: 'btn primary sm',
+      type: 'button',
+      text: 'Save'
+    })
+    save.addEventListener('click', () => {
+      this.menu.hidden = true
+      void this.s.save()
+    })
+    this.menu.replaceChildren(
+      h('div', { class: 'mlabel', text: 'Changed since the saved file' }),
+      ...d.added.map((id) => row('+', 'add', id, 'added')),
+      ...d.removed.map((id) => row('−', 'rm', id, 'removed')),
+      ...d.changed.map((id) => row('~', 'ch', id, 'changed')),
+      h('div', { class: 'msep' }),
+      h(
+        'div',
+        { class: 'mfoot' },
+        h('span', { class: 'hint', text: 'Hold \\ to compare' }),
+        revert,
+        save
+      )
+    )
+    this.menu.classList.add('changes')
+    const r = this.changesBtn.getBoundingClientRect()
+    Object.assign(this.menu.style, {
+      top: `${r.bottom + 6}px`,
+      left: `${Math.max(8, r.left)}px`
+    })
+    this.menu.hidden = false
+  }
+
+  private toggleMenu(): void {
+    if (!this.menu.hidden && !this.menu.classList.contains('changes')) {
+      this.menu.hidden = true
+      return
+    }
+    this.menu.classList.remove('changes')
     const item = (
       name: Parameters<typeof icon>[0],
       text: string,
@@ -464,6 +685,21 @@ class OnPageEditor implements Editor {
       this.s.autosave = !this.s.autosave
       this.menu.hidden = true
     })
+    const replay = h(
+      'button',
+      {
+        type: 'button',
+        role: 'menuitemcheckbox',
+        'aria-checked': this.s.autoReplay,
+        title: 'Run a trigger again after you edit it'
+      },
+      this.s.autoReplay ? icon('check', 14) : h('span', { class: 'i' }),
+      h('span', { text: 'Replay edited triggers' })
+    )
+    replay.addEventListener('click', () => {
+      this.s.autoReplay = !this.s.autoReplay
+      this.menu.hidden = true
+    })
     const live = this.s.live()
     this.menu.replaceChildren(
       h('div', { class: 'mlabel', text: 'File' }),
@@ -477,11 +713,14 @@ class OnPageEditor implements Editor {
         : []),
       auto,
       h('div', { class: 'msep' }),
+      h('div', { class: 'mlabel', text: 'Preview' }),
+      replay,
+      h('div', { class: 'msep' }),
       ...(live
         ? [
             item('copy', 'Copy config', () => {
               void navigator.clipboard
-                ?.writeText(JSON.stringify(live.config, null, 2))
+                ?.writeText(JSON.stringify(this.s.edited(), null, 2))
                 .then(() => this.say('Copied the config.'))
             })
           ]
@@ -511,9 +750,9 @@ class OnPageEditor implements Editor {
     const f = this.s.fileLabel()
     this.fileText.textContent = f.text
     this.fileBtn.title = f.title
-    const st = this.s.store.state
+    const st = this.s.fileState()
     this.fileDot.className = `dot ${
-      st === 'needs-permission'
+      st === 'needs-permission' || st === 'warn'
         ? 'warn'
         : this.s.dirty
           ? 'dirty'
@@ -524,6 +763,25 @@ class OnPageEditor implements Editor {
     this.saveBtn.disabled = !live
     this.undoBtn.disabled = !this.s.history.canUndo
     this.redoBtn.disabled = !this.s.history.canRedo
+    const d = this.s.changes()
+    const n = d ? d.added.length + d.removed.length + d.changed.length : 0
+    this.changesBtn.hidden = n === 0
+    this.compareBtn.disabled = n === 0 && !this.s.comparing
+    if (n) {
+      const part = (k: string, cls: string, m: number): HTMLElement | null =>
+        m ? h('span', { class: `sg ${cls}`, text: `${k}${m}` }) : null
+      this.changesBtn.replaceChildren(
+        h(
+          'span',
+          {},
+          h('span', { text: 'Changes ' }),
+          part('+', 'add', d?.added.length ?? 0),
+          part('−', 'rm', d?.removed.length ?? 0),
+          part('~', 'ch', d?.changed.length ?? 0)
+        )
+      )
+    }
+    this.ui.classList.toggle('comparing', this.s.comparing)
   }
 
   private showBanner(b: Banner | null): void {
@@ -596,7 +854,10 @@ class OnPageEditor implements Editor {
     }
     if (e.key === 'Escape') {
       e.preventDefault()
-      if (!this.menu.hidden) {
+      const t = e.composedPath()[0]
+      if (typingIn(e) && t instanceof HTMLElement) {
+        t.blur()
+      } else if (!this.menu.hidden) {
         this.menu.hidden = true
       } else if (this.sel) {
         this.select(null)
@@ -618,6 +879,13 @@ class OnPageEditor implements Editor {
     } else if (mod && k === 'y') {
       e.preventDefault()
       this.s.redo()
+    } else if (e.key === '\\' && !mod) {
+      // Hold to see the saved file.
+      e.preventDefault()
+      if (!this.compareKey) {
+        this.compareKey = true
+        this.s.compare(true)
+      }
     } else if (e.key === ' ' && !this.preview) {
       // Hold to use the page.
       e.preventDefault()
@@ -636,6 +904,10 @@ class OnPageEditor implements Editor {
     if (e.key === ' ' && this.spaceHeld) {
       this.spaceHeld = false
       this.setPreview(false)
+    }
+    if (e.key === '\\' && this.compareKey) {
+      this.compareKey = false
+      this.s.compare(false)
     }
   }
 
@@ -753,21 +1025,38 @@ class OnPageEditor implements Editor {
   // Selection and its popover.
 
   private select(s: Selection | null): void {
+    this.s.endTry()
     this.sel = s
+    if (s && !isEl(s) && s.focus) {
+      this.openCards.add(s.focus)
+    }
     this.popKey = ''
     this.freshSel = true
     this.refresh(true)
+  }
+
+  /** Select `el` and scroll it into view when it's off screen. */
+  private reveal(el: Element): void {
+    this.select({ el })
+    this.revealSel = true
+    const r = el.getBoundingClientRect()
+    if (r.bottom < 0 || r.top > window.innerHeight) {
+      el.scrollIntoView({ block: 'center' })
+    }
+    this.markTree()
   }
 
   private refresh(force = false): void {
     if (!this.opened) {
       return
     }
+    this.s.watch()
     if (isEl(this.sel) && !this.sel.el.isConnected) {
       this.sel = null
     }
     this.syncToolbar()
     this.placeMarks()
+    this.renderTree()
     this.renderPopover(force)
     this.placeSelection()
     for (const r of this.liveRows) {
@@ -778,51 +1067,283 @@ class OnPageEditor implements Editor {
   private placeSelection(): void {
     const el = isEl(this.sel) ? this.sel.el : null
     this.place(this.selBox, el, el ? labelOf(el) : undefined)
-    if (this.pop.hidden) {
-      return
-    }
-    const vw = window.innerWidth
-    const vh = window.innerHeight
-    const ph = this.pop.offsetHeight
-    let left: number
-    let top: number
-    if (el) {
-      const r = el.getBoundingClientRect()
-      left =
-        r.right + 12 + POP_W <= vw - 8
-          ? r.right + 12
-          : r.left - 12 - POP_W >= 8
-            ? r.left - 12 - POP_W
-            : vw - POP_W - 12
-      top = r.top
-    } else {
-      const t = this.toolbar.getBoundingClientRect()
-      left = t.left + t.width / 2 - POP_W / 2
-      top = t.bottom + 10
-    }
-    top = Math.max(60, Math.min(top, vh - ph - 12))
-    Object.assign(this.pop.style, {
-      left: `${Math.max(8, left)}px`,
-      top: `${top}px`
-    })
   }
 
+  // The tree (left).
+
+  private buildTree(): void {
+    const addPage = h(
+      'button',
+      {
+        class: 'btn ghost icon sm',
+        type: 'button',
+        title: 'Add a page effect',
+        'aria-label': 'Add a page effect'
+      },
+      icon('plus', 14)
+    )
+    addPage.addEventListener('click', () => {
+      this.autoAdd = true
+      this.select({ page: true })
+      if (!this.showInsp) {
+        this.setPanels(this.showTree, true)
+      }
+    })
+    this.treeFilter.addEventListener('input', () => this.renderTree())
+    this.treeList.addEventListener('pointerleave', () => {
+      if (this.pal.hidden) {
+        this.hoverBox.hidden = true
+      }
+    })
+    this.tree.append(
+      h(
+        'div',
+        { class: 'thead' },
+        h('span', { class: 'ttitle', text: 'Layers' }),
+        h('span', { class: 'spacer' }),
+        addPage
+      ),
+      h('div', { class: 'tsearch' }, icon('search', 14), this.treeFilter),
+      this.treeList
+    )
+  }
+
+  private renderTree(): void {
+    if (!this.showTree) {
+      return
+    }
+    const fxOf = new Map<Element, string[]>()
+    let pageFx = 0
+    for (const i of this.s.instances()) {
+      if (!i.el) {
+        pageFx++
+        continue
+      }
+      const l = fxOf.get(i.el) ?? []
+      if (!l.includes(i.id)) {
+        l.push(i.id)
+      }
+      fxOf.set(i.el, l)
+    }
+    const kinds = new Map<Element, readonly string[]>()
+    for (const i of this.s.inspected()) {
+      kinds.set(i.el, i.kinds)
+    }
+    const set = new Set<Element>([...fxOf.keys(), ...kinds.keys()])
+    for (const el of document.querySelectorAll('[data-fx]')) {
+      set.add(el)
+    }
+    const els = [...set]
+      .filter((el) => el.isConnected && !this.host.contains(el))
+      .sort(docOrder)
+    const words = this.treeFilter.value
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+    const textOf = (el: Element): string =>
+      [labelOf(el, 80), ...(fxOf.get(el) ?? []), ...(kinds.get(el) ?? [])]
+        .join(' ')
+        .toLowerCase()
+    let items = nest(els, (el) => el.parentElement)
+    if (words.length) {
+      items = filterTree(items, (el) =>
+        words.every((w) => textOf(el).includes(w))
+      )
+    }
+    const selEl = isEl(this.sel) ? this.sel.el : null
+    if (this.revealSel && selEl) {
+      for (let p = selEl.parentElement; p; p = p.parentElement) {
+        if (this.collapsed.has(p)) {
+          this.collapsed.delete(p)
+          this.collapseGen++
+        }
+      }
+    }
+    const rows = flatten(
+      items,
+      (el) => words.length > 0 || !this.collapsed.has(el)
+    )
+    const key = JSON.stringify([
+      words,
+      this.collapseGen,
+      pageFx,
+      rows.map((r) => [
+        idOf(r.node),
+        labelOf(r.node, 60),
+        r.depth,
+        r.kids,
+        fxOf.get(r.node),
+        kinds.get(r.node)
+      ])
+    ])
+    if (key !== this.treeKey) {
+      this.treeKey = key
+      this.treeRows = new Map()
+      const out: HTMLElement[] = []
+      const page = this.treeRow({
+        depth: 0,
+        label: 'Page',
+        title: 'The page’s effects',
+        fx: pageFx,
+        kinds: [],
+        kids: 0,
+        open: false,
+        run: () => this.select({ page: true })
+      })
+      page.classList.add('page')
+      this.treeRows.set('page', page)
+      out.push(page)
+      for (const r of rows) {
+        const el = r.node
+        const fx = fxOf.get(el) ?? []
+        const row = this.treeRow({
+          depth: r.depth,
+          label: labelOf(el, 60),
+          title: [labelOf(el, 200), ...fx].join(' · '),
+          fx: fx.length,
+          kinds: kinds.get(el) ?? [],
+          kids: r.kids,
+          open: words.length > 0 || !this.collapsed.has(el),
+          el,
+          run: () => this.reveal(el),
+          toggle: () => {
+            if (this.collapsed.has(el)) {
+              this.collapsed.delete(el)
+            } else {
+              this.collapsed.add(el)
+            }
+            this.collapseGen++
+            this.renderTree()
+          }
+        })
+        this.treeRows.set(el, row)
+        out.push(row)
+      }
+      if (!rows.length) {
+        out.push(
+          h('p', {
+            class: 'tempty',
+            text: words.length
+              ? 'Nothing matches.'
+              : 'No composited elements or effects yet. Click one on the page.'
+          })
+        )
+      }
+      this.treeList.replaceChildren(...out)
+    }
+    this.markTree()
+  }
+
+  private treeRow(o: {
+    depth: number
+    label: string
+    title: string
+    fx: number
+    kinds: readonly string[]
+    kids: number
+    open: boolean
+    el?: Element
+    run(): void
+    toggle?(): void
+  }): HTMLElement {
+    const tw = h('span', { class: 'tw' })
+    if (o.kids && o.toggle) {
+      tw.append(icon('chevronRight', 12))
+      const toggle = o.toggle
+      tw.addEventListener('click', (e) => {
+        e.stopPropagation()
+        toggle()
+      })
+    }
+    const row = h(
+      'div',
+      {
+        class: `trow${o.fx ? '' : ' dim'}`,
+        role: 'treeitem',
+        title: o.title,
+        'aria-selected': 'false',
+        ...(o.kids ? { 'aria-expanded': String(o.open) } : {})
+      },
+      tw,
+      o.el ? null : icon('layers', 12),
+      h('span', { class: 'tl', text: o.label }),
+      h(
+        'span',
+        { class: 'tc' },
+        ...o.kinds
+          .slice(0, 2)
+          .map((k) => h('span', { class: 'badge', text: k })),
+        o.fx ? h('span', { class: 'badge fx', text: `${o.fx} fx` }) : null
+      )
+    )
+    row.style.setProperty('--d', String(o.depth))
+    row.addEventListener('click', () => o.run())
+    const el = o.el
+    if (el) {
+      row.addEventListener('pointerenter', () => {
+        if (!this.preview) {
+          this.place(this.hoverBox, el, labelOf(el))
+        }
+      })
+    }
+    return row
+  }
+
+  /** The selection's row, scrolled into view after a selection. */
+  private markTree(): void {
+    const selKey: Element | 'page' | null = isEl(this.sel)
+      ? this.sel.el
+      : this.sel
+        ? 'page'
+        : null
+    for (const [k, row] of this.treeRows) {
+      row.setAttribute('aria-selected', String(k === selKey))
+    }
+    if (this.revealSel && selKey) {
+      this.revealSel = false
+      this.treeRows.get(selKey)?.scrollIntoView({ block: 'nearest' })
+    }
+  }
+
+  // The inspector (right).
+
   private renderPopover(force: boolean): void {
+    if (!this.showInsp) {
+      return
+    }
+    // Hovering an effect in the add list changes the instances: keep the
+    // list where it is until the trial ends.
+    if (this.s.trying && !force) {
+      return
+    }
     const sel = this.sel
     if (!sel) {
-      this.pop.hidden = true
       this.liveRows = []
+      if (this.popKey !== 'none') {
+        this.popKey = 'none'
+        this.pop.replaceChildren(
+          h(
+            'div',
+            { class: 'pnone' },
+            icon('pointer', 20),
+            h('p', { text: 'Nothing selected.' }),
+            h('p', {
+              class: 'muted small',
+              text: 'Click an element on the page, or pick one or the Page in the tree. Hold Space to use the page.'
+            })
+          )
+        )
+      }
       return
     }
     const live = this.s.live()
     const el = isEl(sel) ? sel.el : null
-    const pageId = isEl(sel) ? null : sel.page
     const insts = this.s
       .instances()
-      .filter((i) => (el ? i.el === el : i.el === null && i.id === pageId))
+      .filter((i) => (el ? i.el === el : i.el === null))
     const info = el ? this.s.inspected().find((i) => i.el === el) : undefined
     const key = JSON.stringify([
-      el ? labelOf(el) : sel,
+      el ? [idOf(el), labelOf(el)] : sel,
       info?.kinds,
       insts.map((i) => [i.cfg, i.handle.enabled]),
       live?.version,
@@ -872,12 +1393,10 @@ class OnPageEditor implements Editor {
         h(
           'div',
           { class: 'ptitle' },
-          h('h3', { text: el ? labelOf(el, 48) : (pageId ?? '') }),
+          h('h3', { text: el ? labelOf(el, 48) : 'Page' }),
           h('p', {
             class: 'muted small',
-            text: el
-              ? `${count} effect${count === 1 ? '' : 's'}`
-              : 'Page effect'
+            text: `${count} ${el ? '' : 'page '}effect${count === 1 ? '' : 's'}`
           })
         ),
         close
@@ -937,7 +1456,9 @@ class OnPageEditor implements Editor {
         body.push(
           h('p', {
             class: 'empty',
-            text: el ? 'No effects on this element.' : 'That effect is gone.'
+            text: el
+              ? 'No effects on this element.'
+              : 'No page effects: they draw over the whole page.'
           })
         )
       }
@@ -960,19 +1481,23 @@ class OnPageEditor implements Editor {
           })
         )
       }
-      if (el) {
-        foot = addPicker(this.s, 'element', el, (id) => {
+      foot = addList(
+        this.s,
+        el ? 'element' : 'page',
+        el,
+        (id) => {
           this.openCards.add(id)
           this.refresh(true)
-        })
-      }
+        },
+        this.autoAdd
+      )
+      this.autoAdd = false
     }
     parts.push(h('div', { class: 'psec fx' }, ...body))
     if (foot) {
       parts.push(h('div', { class: 'pfoot2' }, foot))
     }
     this.pop.replaceChildren(...parts)
-    this.pop.hidden = false
   }
 
   private matchRow(el: Element): HTMLElement {
@@ -1042,7 +1567,7 @@ class OnPageEditor implements Editor {
           group: 'page',
           label: i.id,
           chips: [i.effect, i.handle.enabled ? 'on' : 'off'],
-          run: () => this.select({ page: i.id })
+          run: () => this.select({ page: true, focus: i.id })
         })
       }
     }
@@ -1061,13 +1586,7 @@ class OnPageEditor implements Editor {
         label: labelOf(el, 60),
         chips,
         el,
-        run: () => {
-          this.select({ el })
-          const r = el.getBoundingClientRect()
-          if (r.bottom < 0 || r.top > window.innerHeight) {
-            el.scrollIntoView({ block: 'center' })
-          }
-        }
+        run: () => this.reveal(el)
       })
     }
     if (this.s.live()) {
@@ -1078,8 +1597,7 @@ class OnPageEditor implements Editor {
           run: () => {
             const id = this.s.add(d, null)
             if (id) {
-              this.openCards.add(id)
-              this.select({ page: id })
+              this.select({ page: true, focus: id })
             }
           }
         })

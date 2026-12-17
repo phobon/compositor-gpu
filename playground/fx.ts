@@ -702,10 +702,13 @@ async function boot(): Promise<void> {
   if (!vrMode) {
     // A config to try the devtools' Edit tab on (docs/EDITOR.md): the
     // displace section's heading reveals on load and its image develops
-    // back on hover. The Edit tab saves to fx.config.json; Vite's HMR
+    // back on hover. The editor saves fx.config.json through the dev
+    // server (configWriter in vite.config.ts); Vite's HMR
     // hands the new file to update(), which does nothing when it equals
     // what the page runs.
-    const demo = applyConfig(fx, demoConfig as FxConfig)
+    const demo = applyConfig(fx, demoConfig as FxConfig, {
+      file: 'fx.config.json'
+    })
     import.meta.hot?.accept('./fx.config.json', (m) => {
       if (m) {
         demo.update((m as unknown as { default: FxConfig }).default)

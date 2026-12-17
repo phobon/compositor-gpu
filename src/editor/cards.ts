@@ -164,6 +164,9 @@ export function effectCard(
           if (c) {
             s.commit(setTrigger(c, i.id, n, next))
             text.textContent = triggerSummary(next)
+            if (s.autoReplay) {
+              s.replay(i.id, n)
+            }
           }
         },
         () => s.live()?.fire(i.id, n, { fromRest: true }),
@@ -243,31 +246,132 @@ export function effectCard(
   )
 }
 
-/** A select of the effects for `scope` and an Add button. */
-export function addPicker(
+/** The Add effect button and, open, the effects for `scope`: hovering
+ * (or focusing) one shows it on `el` (null: the page) until the pointer
+ * leaves the list; a click keeps it. */
+export function addList(
   s: EditSession,
   scope: 'page' | 'element',
   el: Element | null,
-  added: (id: string) => void
+  added: (id: string) => void,
+  open = false
 ): HTMLElement {
   const defs = s.effectDefs(scope)
-  const pick = h(
-    'select',
-    { class: 'select', 'aria-label': 'Effect to add' },
-    ...defs.map((d) => h('option', { value: d.id, text: d.label }))
-  )
-  const add = h(
+  const box = h('div', { class: 'addfx' })
+  const btn = h(
     'button',
     { class: 'btn primary', type: 'button' },
     icon('plus', 14),
-    'Add effect'
+    scope === 'page' ? 'Add page effect' : 'Add effect'
   )
-  add.addEventListener('click', () => {
-    const def = defs.find((d) => d.id === pick.value)
-    const id = def ? s.add(def, el) : null
+  const filter = h('input', {
+    type: 'text',
+    class: 'input',
+    placeholder: 'Filter effects',
+    'aria-label': 'Filter effects'
+  })
+  const cancel = h(
+    'button',
+    {
+      class: 'btn ghost icon sm',
+      type: 'button',
+      title: 'Close (Esc)',
+      'aria-label': 'Close'
+    },
+    icon('x', 14)
+  )
+  const list = h('div', { class: 'addlist', role: 'listbox' })
+  const close = (): void => {
+    s.endTry()
+    box.classList.remove('open')
+    box.replaceChildren(btn)
+  }
+  const pick = (d: (typeof defs)[number]): void => {
+    const id = s.add(d, el)
+    close()
     if (id) {
       added(id)
     }
+  }
+  const render = (): void => {
+    const w = filter.value.toLowerCase().trim()
+    const shown = defs.filter(
+      (d) =>
+        !w ||
+        d.label.toLowerCase().includes(w) ||
+        d.id.toLowerCase().includes(w)
+    )
+    list.replaceChildren(
+      ...shown.map((d) => {
+        const b = h(
+          'button',
+          { class: 'additem', type: 'button', role: 'option' },
+          h('span', { text: d.label }),
+          h('span', { class: 'aid', text: d.id })
+        )
+        b.addEventListener('pointerenter', () => s.tryEffect(d, el))
+        b.addEventListener('focus', () => s.tryEffect(d, el))
+        b.addEventListener('click', () => pick(d))
+        return b
+      })
+    )
+    if (!shown.length) {
+      list.append(h('p', { class: 'muted small', text: 'No such effect.' }))
+    }
+  }
+  list.addEventListener('pointerleave', () => s.endTry())
+  filter.addEventListener('input', () => {
+    s.endTry()
+    render()
   })
-  return h('div', { class: 'addfx' }, pick, add)
+  filter.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      list.querySelector<HTMLButtonElement>('.additem')?.click()
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      list.querySelector<HTMLButtonElement>('.additem')?.focus()
+    }
+  })
+  list.addEventListener('keydown', (e) => {
+    const t = e.target as HTMLElement
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const next =
+        e.key === 'ArrowDown' ? t.nextElementSibling : t.previousElementSibling
+      if (next instanceof HTMLElement) {
+        next.focus()
+      } else if (e.key === 'ArrowUp') {
+        filter.focus()
+      }
+    }
+  })
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation()
+      close()
+      btn.focus()
+    }
+  })
+  cancel.addEventListener('click', close)
+  const show = (): void => {
+    box.classList.add('open')
+    filter.value = ''
+    render()
+    box.replaceChildren(
+      h('div', { class: 'addhead' }, filter, cancel),
+      list,
+      h('p', {
+        class: 'addhint',
+        text: 'Hover an effect to preview it; click to add it.'
+      })
+    )
+    filter.focus()
+  }
+  btn.addEventListener('click', show)
+  box.append(btn)
+  if (open) {
+    queueMicrotask(show)
+  }
+  return box
 }

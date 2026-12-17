@@ -390,6 +390,56 @@ devtools tab. On-canvas first; clicks select by default; it opens with
   its own panels; the playground calls it for its DialKit root), and the
   dials default to the dark theme.
 
+## Deviations (E7): docked panels, saving the right file, previews
+
+Asked for by Ben 2026-12-17, after deleting phobon.io's `edgeLens` and
+saving: the picker had defaulted to `src/data/`, so the editor wrote a
+new file there and the site's `src/fx/fx.config.json` kept the effect.
+
+- Saving: `applyConfig(fx, config, { file })` (and `useFxConfig`'s
+  `file`) names the file the page loaded, relative to the dev server's
+  root. `compositor-gpu/vite` exports `configWriter()`, a dev-only
+  Vite plugin serving `GET` / `PUT /__compositor-gpu/config?file=…`
+  (`src/vite/`: .json under the root only, not in node_modules, same
+  origin, with an `x-compositor-gpu` header; the text must parse as a
+  config). With both, the editor reads and writes that file with no
+  picker (`editor/dev_file.ts`), and the chip shows its path. The reply
+  says whether a module on the page imports the file; when none does,
+  the dot turns amber and a banner says a reload won't show the edits.
+  Without the plugin the picker remains, suggesting the file's name and
+  saying when the picked one isn't it.
+- Echoes: the editor calls `live.expect(config)` before each write;
+  `update()` ignores a config equal to one written (the file's hot
+  reload), so it can't undo edits made during the round trip.
+- Layout: the popover is gone. The inspector is docked on the right
+  (360 px) and a tree on the left (280 px), both under the toolbar,
+  each toggled from the toolbar's ends (kept in localStorage,
+  `compositor-gpu:edit-panels`). With nothing selected the inspector
+  says how to select.
+- Tree (`editor/tree.ts`, pure, `test/unit/edit_tree.test.ts`): a Page
+  row (selecting it lists every page effect, with + Add page effect),
+  then the elements with config effects, `data-fx` names or a
+  composited group, nested under their nearest listed ancestor, with
+  their kinds and effect counts. A filter matches labels, effect ids
+  and kinds and keeps the ancestors of matches. Hovering a row outlines
+  the element; clicking selects it and scrolls it into view; a selection
+  made on the page opens its ancestors and scrolls its row into view.
+  The `+` in the tree's header selects the Page with the add list open.
+- Previews (none of them an undo step, draft or save):
+  - The add list replaces the effect select: hovering or focusing an
+    effect adds it to the selection for as long as the pointer stays in
+    the list (`tryEffect` / `endTry`), a click keeps it.
+  - Compare: hold `\` or the Compare button to show the baseline (what
+    the file holds, last read or written, else the config when first
+    seen), with a pill under the toolbar.
+  - Changes: a chip (`Changes +1 −1 ~2`) lists the effects added,
+    removed and changed against the baseline, each selecting its
+    effect, with Revert all and Save.
+  - Replay: editing a trigger runs it again from rest 350 ms after the
+    last edit (menu: Replay edited triggers, on by default,
+    `compositor-gpu:edit-replay`).
+  Autosave and Copy config use the edited config, not a preview.
+
 ## Open questions
 
 - Several region passes on one element (a blur and a reveal on the

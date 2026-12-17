@@ -342,6 +342,8 @@ export interface FxConfigOptions {
   /** Where matches are looked up (default document). Read when the
    * config is applied. */
   root?: RefObject<ParentNode | null>
+  /** ConfigOptions.file: where the editor saves (compositor-gpu/vite). */
+  file?: string
 }
 
 /**
@@ -362,10 +364,12 @@ export function useFxConfig(
   const latest = useRef(config)
   latest.current = config
   const root = useRef(opts.root)
+  const file = useRef(opts.file)
   useFxEffect(
     ({ fx, lib }) => {
       const l = lib.applyConfig(fx, latest.current, {
-        root: root.current?.current ?? undefined
+        root: root.current?.current ?? undefined,
+        file: file.current
       })
       setLive(l)
       return () => {
