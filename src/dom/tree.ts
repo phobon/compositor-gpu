@@ -1078,7 +1078,15 @@ export class SceneReader {
     const normal = this.readWindow
     this.readWindow = this.holdWindow ?? normal
     try {
-      this.tree = this.readNode(this.root, null, null, true, null, null, null)
+      this.tree = this.readNode(
+        this.root,
+        null,
+        null,
+        true,
+        ancestorsLinear(this.root),
+        null,
+        null
+      )
     } finally {
       this.readWindow = normal
     }
@@ -1830,6 +1838,20 @@ function ancestorsMakeContext(root: Element): boolean {
     }
   }
   return false
+}
+
+/** The linear part of the transforms on the root's ancestors (null:
+ * none), so a transformed wrapper outside the mirrored root (the
+ * editor's fitted view scales `<body>`) reaches its text and boxes. */
+function ancestorsLinear(root: Element): Mat2 | null {
+  let lin: Mat2 | null = null
+  for (let p = root.parentElement; p; p = p.parentElement) {
+    const s = getComputedStyle(p)
+    if (isTransformable(p, s.display)) {
+      lin = composeLinear(composeIndividual(s), lin)
+    }
+  }
+  return lin
 }
 
 function ancestorsTrapFixed(root: Element): boolean {

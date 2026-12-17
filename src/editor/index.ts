@@ -16,8 +16,9 @@ import type { Compositor } from '../types'
 import { h } from '../util/h'
 import { addList, effectCard, type LiveRow } from './cards'
 import { CSS } from './css'
+import { effectGlyph } from './glyphs'
 import { icon } from './icons'
-import { labelOf, selectorFor, suggestName } from './pick'
+import { labelOf, suggestName } from './pick'
 import { type Banner, countOf, EditSession } from './session'
 import { filterTree, flatten, nest } from './tree'
 
@@ -36,11 +37,12 @@ export interface Editor {
   destroy(): void
 }
 
-/** The element picked, or the page (its effects; `focus` opens one). */
-type Selection = { el: Element } | { page: true; focus?: string }
+/** The elements picked (`el` first, Shift-click adds `more`), or the
+ * page (its effects; `focus` opens one). */
+type ElSelection = { el: Element; more?: Element[] }
+type Selection = ElSelection | { page: true; focus?: string }
 
-const isEl = (s: Selection | null): s is { el: Element } =>
-  s !== null && 'el' in s
+const isEl = (s: Selection | null): s is ElSelection => s !== null && 'el' in s
 
 const MEDIA = new Set(['IMG', 'SVG', 'svg', 'CANVAS', 'VIDEO', 'PICTURE'])
 const REFRESH_MS = 500
@@ -53,23 +55,53 @@ const INSP_W: [number, number, number] = [300, 360, 640]
 const clamp = (v: number, [lo, , hi]: [number, number, number]): number =>
   Math.round(Math.max(lo, Math.min(hi, v)))
 
+/** How the page sits between the panels: laid out at the window's
+ * width and scaled to fit (zoomable), laid out in the space between
+ * them, or under them. */
+type PageView = 'fit' | 'push' | 'over'
+
 interface PanelPrefs {
   tree: boolean
   insp: boolean
   tw: number
   iw: number
-  /** Lay the page out between the panels (else they cover it). */
-  push: boolean
+  view: PageView
+  /** The fitted view's scale; 0: fit the space. */
+  zoom: number
 }
 
-// While docked with `push`, <html> gets margins for the bar and panels,
-// so the page lays out in the space between them.
+const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 2]
+
+// While docked, <html> gets margins for the bar and panels. 'push': the
+// page lays out in the space between them. 'fit': it lays out at the
+// window's width and <body> is scaled into that space (the reader reads
+// the scale as an ancestor transform); a negative bottom margin takes
+// back the height the scale saves.
 const DOCK_ATTR = 'data-compositor-editing'
 const DOCK_CSS = `html[${DOCK_ATTR}] {
   margin-top: var(--gpu-ed-t, 0px) !important;
   margin-left: var(--gpu-ed-l, 0px) !important;
   margin-right: var(--gpu-ed-r, 0px) !important;
+}
+html[${DOCK_ATTR}="fit"] { width: var(--gpu-ed-hw) !important; }
+html[${DOCK_ATTR}="fit"] > body {
+  width: var(--gpu-ed-bw) !important;
+  transform: translateX(var(--gpu-ed-dx)) scale(var(--gpu-ed-z)) !important;
+  transform-origin: 0 0 !important;
+  margin-bottom: var(--gpu-ed-mb) !important;
 }`
+const DOCK_VARS = [
+  '--gpu-ed-t',
+  '--gpu-ed-l',
+  '--gpu-ed-r',
+  '--gpu-ed-bw',
+  '--gpu-ed-dx',
+  '--gpu-ed-z',
+  '--gpu-ed-mb',
+  '--gpu-ed-hw'
+]
+
+const px = (s: string): number => Number.parseFloat(s) || 0
 
 const docOrder = (a: Element, b: Element): number =>
   a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
@@ -153,6 +185,8 @@ interface PalItem {
   label: string
   chips?: string[]
   el?: Element
+  /** An effect kind: its glyph replaces the group's icon. */
+  glyph?: string
   run(): void
 }
 
@@ -163,6 +197,8 @@ class OnPageEditor implements Editor {
   private readonly catcher = h('div', { class: 'catch' })
   private readonly hoverBox = h('div', { class: 'box hover' }, h('span'))
   private readonly selBox = h('div', { class: 'box sel' }, h('span'))
+  /** Outlines for the selection's other elements. */
+  private readonly selMore = h('div')
   /** Dims the page around a new selection for a moment. */
   private readonly spot = h(
     'div',
@@ -268,6 +304,12 @@ class OnPageEditor implements Editor {
     icon('compare', 14),
     'Compare'
   )
+  private readonly zoomLabel = h('button', {
+    class: 'zoomlbl',
+    type: 'button',
+    text: '100%'
+  })
+  private readonly zoomBox = h('span', { class: 'zoom' })
   private readonly changesBtn = h('button', {
     class: 'chg',
     type: 'button',
@@ -292,8 +334,15 @@ class OnPageEditor implements Editor {
     insp: true,
     tw: TREE_W[1],
     iw: INSP_W[1],
-    push: true
+    view: 'fit',
+    zoom: 0
   }
+  /** <body>'s own bottom margin, read before the fitted view overrides
+   * it. */
+  private bodyMb = 0
+  private bodyObs: ResizeObserver | null = null
+  /** The fitted view's scale last applied (the zoom label). */
+  private scale = 1
   private readonly treeList = h('div', {
     class: 'tlist',
     role: 'tree',
@@ -400,6 +449,7 @@ class OnPageEditor implements Editor {
       this.marks,
       this.spot,
       this.hoverBox,
+      this.selMore,
       this.selBox,
       this.tree,
       this.insp,
@@ -429,7 +479,11 @@ class OnPageEditor implements Editor {
       if (!this.hovered) {
         this.updateHover()
       }
-      this.select(this.hovered ? { el: this.hovered } : null)
+      if ((e.shiftKey || e.metaKey) && this.hovered) {
+        this.toggleSel(this.hovered)
+      } else {
+        this.select(this.hovered ? { el: this.hovered } : null)
+      }
       this.revealSel = true
     })
     this.catcher.addEventListener(
@@ -452,7 +506,7 @@ class OnPageEditor implements Editor {
       passive: true,
       capture: true
     })
-    window.addEventListener('resize', this.onScroll, { passive: true })
+    window.addEventListener('resize', this.onResize, { passive: true })
 
     const q = new URLSearchParams(location.search)
     if (opts.open ?? (q.has('edit') && q.get('edit') !== '0')) {
@@ -504,7 +558,8 @@ class OnPageEditor implements Editor {
     document.removeEventListener('keydown', this.onKey, true)
     document.removeEventListener('keyup', this.onKeyUp, true)
     window.removeEventListener('scroll', this.onScroll, true)
-    window.removeEventListener('resize', this.onScroll)
+    window.removeEventListener('resize', this.onResize)
+    this.bodyObs?.disconnect()
     this.host.remove()
     editors.delete(this.compositor)
   }
@@ -569,6 +624,22 @@ class OnPageEditor implements Editor {
       this.compareBtn.addEventListener(ev, () => this.s.compare(false))
     }
     this.changesBtn.addEventListener('click', () => this.toggleChanges())
+    const zoomBtn = (d: -1 | 1): HTMLElement => {
+      const b = h(
+        'button',
+        {
+          class: 'btn ghost icon sm',
+          type: 'button',
+          title: d > 0 ? 'Zoom in (⌘+)' : 'Zoom out (⌘−)',
+          'aria-label': d > 0 ? 'Zoom in' : 'Zoom out'
+        },
+        icon(d > 0 ? 'plus' : 'minus', 14)
+      )
+      b.addEventListener('click', () => this.zoomBy(d))
+      return b
+    }
+    this.zoomLabel.addEventListener('click', () => this.zoomBy(0))
+    this.zoomBox.append(zoomBtn(-1), this.zoomLabel, zoomBtn(1))
     this.toolbar.append(
       this.leftBtn,
       h('span', { class: 'brand' }, icon('layers', 14), 'Effects'),
@@ -579,6 +650,7 @@ class OnPageEditor implements Editor {
       this.undoBtn,
       this.redoBtn,
       this.compareBtn,
+      this.zoomBox,
       h('span', { class: 'spacer' }),
       this.changesBtn,
       this.fileBtn,
@@ -606,7 +678,11 @@ class OnPageEditor implements Editor {
       insp: p.insp ?? was.insp,
       tw: clamp(p.tw ?? was.tw, TREE_W),
       iw: clamp(p.iw ?? was.iw, INSP_W),
-      push: p.push ?? was.push
+      view:
+        p.view === 'fit' || p.view === 'push' || p.view === 'over'
+          ? p.view
+          : was.view,
+      zoom: Math.max(0, Math.min(4, p.zoom ?? was.zoom))
     }
     this.prefs = n
     this.tree.classList.toggle('collapsed', !n.tree)
@@ -635,40 +711,113 @@ class OnPageEditor implements Editor {
     }
   }
 
-  /** Margins on <html> for the bar and panels while open with `push`;
-   * the compositor re-reads, since a centred root moves without
-   * resizing. */
+  /** Margins on <html> for the bar and panels, and in the fitted view
+   * <body>'s width and scale; the compositor re-reads, since a centred
+   * root moves without resizing. Called again on resize and when
+   * <body>'s height changes. */
   private dock(): void {
     const p = this.prefs
-    const on = this.opened && p.push
+    const view = this.opened ? p.view : null
     const l = p.tree ? p.tw : RAIL
     const r = p.insp ? p.iw : RAIL
-    const key = on ? `${l},${r}` : ''
+    const html = document.documentElement
+    const body = document.body
+    let vars: Record<string, string> = {}
+    if (view === 'fit' && body) {
+      if (html.getAttribute(DOCK_ATTR) !== 'fit') {
+        this.bodyMb = px(getComputedStyle(body).marginBottom)
+      }
+      const bs = getComputedStyle(body)
+      // The window's width without a scrollbar: what the page lays out at.
+      const w = html.clientWidth
+      const room = Math.max(120, w - l - r)
+      const z = p.zoom || room / w
+      const dx = Math.max(0, (room - z * w) / 2)
+      const hb = body.offsetHeight
+      this.scale = z
+      vars = {
+        '--gpu-ed-t': `${BAR}px`,
+        '--gpu-ed-l': `${l}px`,
+        '--gpu-ed-r': '0px',
+        '--gpu-ed-bw': `${w - px(bs.marginLeft) - px(bs.marginRight)}px`,
+        '--gpu-ed-dx': `${dx}px`,
+        '--gpu-ed-z': `${z}`,
+        '--gpu-ed-mb': `${this.bodyMb - (1 - z) * hb}px`,
+        // Zoomed past the space: wide enough to scroll the page's right
+        // edge out from under the inspector.
+        '--gpu-ed-hw': `${Math.max(w - l, z * w + 2 * dx + r)}px`
+      }
+    } else if (view === 'push') {
+      vars = {
+        '--gpu-ed-t': `${BAR}px`,
+        '--gpu-ed-l': `${l}px`,
+        '--gpu-ed-r': `${r}px`
+      }
+    }
+    const key = view && view !== 'over' ? JSON.stringify([view, vars]) : ''
+    this.syncZoom()
     if (key === this.dockKey) {
       return
     }
     this.dockKey = key
-    const html = document.documentElement
-    if (on) {
+    if (key) {
       if (!this.dockStyle?.isConnected) {
         this.dockStyle = document.createElement('style')
         this.dockStyle.setAttribute('data-compositor-editor', '')
         this.dockStyle.textContent = DOCK_CSS
         document.head.append(this.dockStyle)
       }
-      html.style.setProperty('--gpu-ed-t', `${BAR}px`)
-      html.style.setProperty('--gpu-ed-l', `${l}px`)
-      html.style.setProperty('--gpu-ed-r', `${r}px`)
-      html.setAttribute(DOCK_ATTR, '')
+      for (const v of DOCK_VARS) {
+        const x = vars[v]
+        if (x === undefined) {
+          html.style.removeProperty(v)
+        } else {
+          html.style.setProperty(v, x)
+        }
+      }
+      html.setAttribute(DOCK_ATTR, view ?? '')
     } else {
       html.removeAttribute(DOCK_ATTR)
-      for (const v of ['--gpu-ed-t', '--gpu-ed-l', '--gpu-ed-r']) {
+      for (const v of DOCK_VARS) {
         html.style.removeProperty(v)
       }
       this.dockStyle?.remove()
       this.dockStyle = null
     }
+    // Follow <body>'s height while fitted (the scale's bottom margin).
+    if (view === 'fit' && body && !this.bodyObs) {
+      this.bodyObs = new ResizeObserver(() => this.dock())
+      this.bodyObs.observe(body)
+    } else if (view !== 'fit' && this.bodyObs) {
+      this.bodyObs.disconnect()
+      this.bodyObs = null
+    }
     this.compositor.invalidate()
+  }
+
+  /** The zoom controls: shown in the fitted view, with its scale. */
+  private syncZoom(): void {
+    const fit = this.prefs.view === 'fit'
+    this.zoomBox.hidden = !fit
+    this.zoomLabel.textContent = `${Math.round(this.scale * 100)}%`
+    this.zoomLabel.title = this.prefs.zoom
+      ? 'Fit the page to the space (⌘0)'
+      : 'Fitted to the space'
+    this.zoomLabel.setAttribute('aria-pressed', String(!this.prefs.zoom))
+  }
+
+  /** Zoom in (1) or out (-1) a step, or fit (0). */
+  private zoomBy(d: -1 | 0 | 1): void {
+    if (d === 0) {
+      this.setPanels({ zoom: 0 })
+      return
+    }
+    const z = this.scale
+    const next =
+      d > 0
+        ? (ZOOMS.find((s) => s > z + 0.001) ?? z)
+        : ([...ZOOMS].reverse().find((s) => s < z - 0.001) ?? z)
+    this.setPanels({ zoom: next })
   }
 
   /** A panel's resize grip (its inner edge; double-click collapses) and
@@ -868,21 +1017,41 @@ class OnPageEditor implements Editor {
       this.s.autoReplay = !this.s.autoReplay
       this.menu.hidden = true
     })
-    const push = h(
-      'button',
-      {
-        type: 'button',
-        role: 'menuitemcheckbox',
-        'aria-checked': this.prefs.push,
-        title: 'Lay the page out between the panels; off, they cover its edges'
-      },
-      this.prefs.push ? icon('check', 14) : h('span', { class: 'i' }),
-      h('span', { text: 'Push the page aside' })
-    )
-    push.addEventListener('click', () => {
-      this.menu.hidden = true
-      this.setPanels({ push: !this.prefs.push })
-    })
+    const viewItem = (
+      view: PageView,
+      text: string,
+      title: string
+    ): HTMLElement => {
+      const on = this.prefs.view === view
+      const b = h(
+        'button',
+        { type: 'button', role: 'menuitemradio', 'aria-checked': on, title },
+        on ? icon('check', 14) : h('span', { class: 'i' }),
+        h('span', { text })
+      )
+      b.addEventListener('click', () => {
+        this.menu.hidden = true
+        this.setPanels({ view })
+      })
+      return b
+    }
+    const views = [
+      viewItem(
+        'fit',
+        'Fit the page between the panels',
+        'Laid out at the window’s width, scaled to fit; zoom with ⌘+ / ⌘− / ⌘0'
+      ),
+      viewItem(
+        'push',
+        'Lay the page out between them',
+        'Laid out in the space between the panels (media queries still see the whole window)'
+      ),
+      viewItem(
+        'over',
+        'Panels over the page',
+        'The page keeps the whole window; the panels cover its edges'
+      )
+    ]
     const live = this.s.live()
     this.menu.replaceChildren(
       h('div', { class: 'mlabel', text: 'File' }),
@@ -899,8 +1068,8 @@ class OnPageEditor implements Editor {
       h('div', { class: 'mlabel', text: 'Preview' }),
       replay,
       h('div', { class: 'msep' }),
-      h('div', { class: 'mlabel', text: 'Panels' }),
-      push,
+      h('div', { class: 'mlabel', text: 'Page' }),
+      ...views,
       h('div', { class: 'msep' }),
       ...(live
         ? [
@@ -1029,6 +1198,16 @@ class OnPageEditor implements Editor {
       }
       return
     }
+    if (
+      mod &&
+      this.prefs.view === 'fit' &&
+      (k === '=' || k === '+' || k === '-' || k === '0')
+    ) {
+      // The fitted view's zoom, not the browser's.
+      e.preventDefault()
+      this.zoomBy(k === '0' ? 0 : k === '-' ? -1 : 1)
+      return
+    }
     if (mod && k === 's') {
       e.preventDefault()
       void this.s.save()
@@ -1095,6 +1274,13 @@ class OnPageEditor implements Editor {
       this.compareKey = false
       this.s.compare(false)
     }
+  }
+
+  private readonly onResize = (): void => {
+    if (this.opened) {
+      this.dock()
+    }
+    this.onScroll()
   }
 
   private readonly onScroll = (): void => {
@@ -1221,7 +1407,7 @@ class OnPageEditor implements Editor {
     this.popKey = ''
     this.freshSel = true
     this.refresh(true)
-    if (isEl(s)) {
+    if (isEl(s) && !s.more?.length) {
       this.flash()
     }
   }
@@ -1237,6 +1423,19 @@ class OnPageEditor implements Editor {
       void n.offsetWidth
       n.classList.add(cls)
     }
+  }
+
+  /** The selected elements (none for the page). */
+  private selected(): Element[] {
+    return isEl(this.sel) ? [this.sel.el, ...(this.sel.more ?? [])] : []
+  }
+
+  /** Add `el` to the selection, or take it out (Shift-click). */
+  private toggleSel(el: Element): void {
+    const cur = this.selected()
+    const next = cur.includes(el) ? cur.filter((e) => e !== el) : [...cur, el]
+    const [first, ...more] = next
+    this.select(first ? { el: first, more } : null)
   }
 
   /** Select `el` and scroll it into view when it's off screen. */
@@ -1255,8 +1454,12 @@ class OnPageEditor implements Editor {
       return
     }
     this.s.watch()
-    if (isEl(this.sel) && !this.sel.el.isConnected) {
-      this.sel = null
+    if (isEl(this.sel)) {
+      const live = this.selected().filter((e) => e.isConnected)
+      const [first, ...more] = live
+      if (live.length !== this.selected().length) {
+        this.sel = first ? { el: first, more } : null
+      }
     }
     this.syncToolbar()
     this.placeMarks()
@@ -1271,6 +1474,16 @@ class OnPageEditor implements Editor {
   private placeSelection(): void {
     const el = isEl(this.sel) ? this.sel.el : null
     this.place(this.selBox, el, el ? labelOf(el) : undefined)
+    const more = isEl(this.sel) ? (this.sel.more ?? []) : []
+    while (this.selMore.children.length < more.length) {
+      this.selMore.append(h('div', { class: 'box sel' }, h('span')))
+    }
+    while (this.selMore.children.length > more.length) {
+      this.selMore.lastElementChild?.remove()
+    }
+    more.forEach((m, i) => {
+      this.place(this.selMore.children[i] as HTMLElement, m, labelOf(m))
+    })
     // The dimming: four rects around a hole over the selection (a
     // clip-path over a WebGPU canvas didn't always paint).
     if (el?.isConnected) {
@@ -1339,19 +1552,23 @@ class OnPageEditor implements Editor {
     if (!this.showTree) {
       return
     }
+    // Effect ids and kinds (for glyphs) per element, and the page's.
     const fxOf = new Map<Element, string[]>()
-    let pageFx = 0
+    const typesOf = new Map<Element, string[]>()
+    const pageTypes: string[] = []
     for (const i of this.s.instances()) {
       if (!i.el) {
-        pageFx++
+        pageTypes.push(i.effect)
         continue
       }
       const l = fxOf.get(i.el) ?? []
       if (!l.includes(i.id)) {
         l.push(i.id)
+        typesOf.set(i.el, [...(typesOf.get(i.el) ?? []), i.effect])
       }
       fxOf.set(i.el, l)
     }
+    const pageFx = pageTypes.length
     const kinds = new Map<Element, readonly string[]>()
     for (const i of this.s.inspected()) {
       kinds.set(i.el, i.kinds)
@@ -1399,7 +1616,7 @@ class OnPageEditor implements Editor {
         labelOf(r.node, 60),
         r.depth,
         r.kids,
-        fxOf.get(r.node),
+        typesOf.get(r.node),
         kinds.get(r.node)
       ])
     ])
@@ -1412,6 +1629,7 @@ class OnPageEditor implements Editor {
         label: 'Page',
         title: 'The page’s effects',
         fx: pageFx,
+        types: pageTypes,
         kinds: [],
         kids: 0,
         open: false,
@@ -1428,11 +1646,19 @@ class OnPageEditor implements Editor {
           label: labelOf(el, 60),
           title: [labelOf(el, 200), ...fx].join(' · '),
           fx: fx.length,
+          types: typesOf.get(el) ?? [],
           kinds: kinds.get(el) ?? [],
           kids: r.kids,
           open: words.length > 0 || !this.collapsed.has(el),
           el,
-          run: () => this.reveal(el),
+          run: (e) => {
+            if (e.shiftKey || e.metaKey) {
+              this.toggleSel(el)
+              this.revealSel = true
+            } else {
+              this.reveal(el)
+            }
+          },
           toggle: () => {
             if (this.collapsed.has(el)) {
               this.collapsed.delete(el)
@@ -1466,11 +1692,13 @@ class OnPageEditor implements Editor {
     label: string
     title: string
     fx: number
+    /** Effect kinds, for glyphs. */
+    types: readonly string[]
     kinds: readonly string[]
     kids: number
     open: boolean
     el?: Element
-    run(): void
+    run(e: MouseEvent): void
     toggle?(): void
   }): HTMLElement {
     const tw = h('span', { class: 'tw' })
@@ -1500,11 +1728,17 @@ class OnPageEditor implements Editor {
         ...o.kinds
           .slice(0, 2)
           .map((k) => h('span', { class: 'badge', text: k })),
-        o.fx ? h('span', { class: 'badge fx', text: `${o.fx} fx` }) : null
+        ...o.types.slice(0, 3).map((t) => {
+          const d = this.s.mods?.registry.getEffect(t)
+          return effectGlyph(t, d?.label ?? t, 16, d?.glyph)
+        }),
+        o.types.length > 3
+          ? h('span', { class: 'badge fx', text: `+${o.types.length - 3}` })
+          : null
       )
     )
     row.style.setProperty('--d', String(o.depth))
-    row.addEventListener('click', () => o.run())
+    row.addEventListener('click', (e) => o.run(e))
     const el = o.el
     if (el) {
       row.addEventListener('pointerenter', () => {
@@ -1523,8 +1757,12 @@ class OnPageEditor implements Editor {
       : this.sel
         ? 'page'
         : null
+    const sel = new Set<Element | 'page'>(this.selected())
+    if (selKey === 'page') {
+      sel.add('page')
+    }
     for (const [k, row] of this.treeRows) {
-      row.setAttribute('aria-selected', String(k === selKey))
+      row.setAttribute('aria-selected', String(sel.has(k)))
     }
     if (this.revealSel && selKey) {
       this.revealSel = false
@@ -1564,13 +1802,18 @@ class OnPageEditor implements Editor {
       return
     }
     const live = this.s.live()
-    const el = isEl(sel) ? sel.el : null
-    const insts = this.s
-      .instances()
-      .filter((i) => (el ? i.el === el : i.el === null))
-    const info = el ? this.s.inspected().find((i) => i.el === el) : undefined
+    const els = this.selected()
+    const el = els[0] ?? null
+    const multi = els.length > 1
+    const all = this.s.instances()
+    const insts = all.filter((i) =>
+      el ? i.el !== null && els.includes(i.el) : i.el === null
+    )
+    const info =
+      el && !multi ? this.s.inspected().find((i) => i.el === el) : undefined
     const key = JSON.stringify([
-      el ? [idOf(el), labelOf(el)] : sel,
+      el ? els.map((e) => [idOf(e), labelOf(e)]) : sel,
+      all.map((i) => i.id),
       info?.kinds,
       insts.map((i) => [i.cfg, i.handle.enabled]),
       live?.version,
@@ -1588,7 +1831,7 @@ class OnPageEditor implements Editor {
     }
     // Remember which cards are open before rebuilding.
     for (const d of this.pop.querySelectorAll<HTMLDetailsElement>(
-      'details.card'
+      'details.sec'
     )) {
       const id = d.dataset.id
       if (id) {
@@ -1612,7 +1855,12 @@ class OnPageEditor implements Editor {
       icon('x')
     )
     close.addEventListener('click', () => this.select(null))
-    const count = new Set(insts.map((i) => i.id)).size
+    // With several selected: the effects on every one of them.
+    const ids = [...new Set(insts.map((i) => i.id))].filter(
+      (id) =>
+        !multi || els.every((e) => insts.some((i) => i.id === id && i.el === e))
+    )
+    const count = ids.length
     const parts: HTMLElement[] = [
       h(
         'div',
@@ -1620,16 +1868,59 @@ class OnPageEditor implements Editor {
         h(
           'div',
           { class: 'ptitle' },
-          h('h3', { text: el ? labelOf(el, 48) : 'Page' }),
+          h('h3', {
+            text: multi
+              ? `${els.length} elements`
+              : el
+                ? labelOf(el, 48)
+                : 'Page'
+          }),
           h('p', {
             class: 'muted small',
-            text: `${count} ${el ? '' : 'page '}effect${count === 1 ? '' : 's'}`
+            text: multi
+              ? `${count} effect${count === 1 ? '' : 's'} on all of them · Shift-click to add or remove`
+              : `${count} ${el ? '' : 'page '}effect${count === 1 ? '' : 's'}`
           })
         ),
         close
       )
     ]
-    if (el) {
+    if (multi) {
+      parts.push(
+        h(
+          'div',
+          { class: 'psec' },
+          h(
+            'div',
+            { class: 'selchips' },
+            ...els.map((e) => {
+              const x = h(
+                'button',
+                {
+                  class: 'btn ghost icon xs',
+                  type: 'button',
+                  title: 'Remove from the selection',
+                  'aria-label': 'Remove from the selection'
+                },
+                icon('x', 12)
+              )
+              x.addEventListener('click', (ev) => {
+                ev.stopPropagation()
+                this.toggleSel(e)
+              })
+              const chip = h(
+                'span',
+                { class: 'selchip', title: labelOf(e, 200) },
+                h('span', { text: labelOf(e, 32) }),
+                x
+              )
+              chip.addEventListener('click', () => this.reveal(e))
+              return chip
+            })
+          )
+        )
+      )
+    } else if (el) {
       const chips = [
         ...(info?.kinds ?? []).map((k) =>
           k === 'opacity' && info?.alpha !== undefined
@@ -1678,14 +1969,15 @@ class OnPageEditor implements Editor {
         start
       )
     } else {
-      const ids = [...new Set(insts.map((i) => i.id))]
       if (ids.length === 0) {
         body.push(
           h('p', {
             class: 'empty',
-            text: el
-              ? 'No effects on this element.'
-              : 'No page effects: they draw over the whole page.'
+            text: multi
+              ? 'No effect is on all of them.'
+              : el
+                ? 'No effects on this element.'
+                : 'No page effects: they draw over the whole page.'
           })
         )
       }
@@ -1699,19 +1991,21 @@ class OnPageEditor implements Editor {
         if (!i) {
           continue
         }
+        const copies = all.filter((x) => x.id === id).length
         body.push(
           effectCard(this.s, i, {
-            copies: insts.filter((x) => x.id === id).length,
+            copies,
             open: this.openCards.has(id),
             liveRows: this.liveRows,
-            rebuild: () => this.refresh(true)
+            rebuild: () => this.refresh(true),
+            narrowTo: !multi && el && copies > 1 ? el : undefined
           })
         )
       }
       foot = addList(
         this.s,
         el ? 'element' : 'page',
-        el,
+        els,
         (id) => {
           this.openCards.add(id)
           this.refresh(true)
@@ -1736,8 +2030,20 @@ class OnPageEditor implements Editor {
         h('div', { class: 'fl' }, h('span', { class: 'flt', text: 'Match' })),
         h('div', { class: 'fc wrap' }, ...ctl)
       )
+    const m = this.s.matchFor(el)
+    if ('fx' in m) {
+      return row(h('code', { class: 'code', text: `[data-fx="${m.fx}"]` }))
+    }
     if (fx) {
-      return row(h('code', { class: 'code', text: `[data-fx="${fx}"]` }))
+      // A name other elements share: new effects pin this one by position.
+      return row(
+        h('code', { class: 'code', text: m.selector }),
+        h('span', {
+          class: 'badge warn',
+          text: `Name shared ×${countOf(`[data-fx="${globalThis.CSS.escape(fx)}"]`)}`,
+          title: `Other elements are also data-fx="${fx}": effects added here match this one by its position. Give it its own name to make that sturdy.`
+        })
+      )
     }
     const attr = `data-fx="${suggestName(el)}"`
     const copy = h(
@@ -1756,7 +2062,7 @@ class OnPageEditor implements Editor {
         .then(() => this.say(`Copied ${attr}`))
     })
     return row(
-      h('code', { class: 'code', text: selectorFor(el, countOf) }),
+      h('code', { class: 'code', text: m.selector }),
       h('span', {
         class: 'badge warn',
         text: 'Fragile',
@@ -1794,6 +2100,7 @@ class OnPageEditor implements Editor {
           group: 'page',
           label: i.id,
           chips: [i.effect, i.handle.enabled ? 'on' : 'off'],
+          glyph: i.effect,
           run: () => this.select({ page: true, focus: i.id })
         })
       }
@@ -1821,6 +2128,7 @@ class OnPageEditor implements Editor {
         out.push({
           group: 'add',
           label: d.label,
+          glyph: d.id,
           run: () => {
             const id = this.s.add(d, null)
             if (id) {
@@ -1899,7 +2207,14 @@ class OnPageEditor implements Editor {
           'data-n': n,
           'aria-selected': n === this.palIndex
         },
-        icon(icons[it.group] ?? 'chevronRight', 14),
+        it.glyph
+          ? effectGlyph(
+              it.glyph,
+              it.label,
+              18,
+              this.s.mods?.registry.getEffect(it.glyph)?.glyph
+            )
+          : icon(icons[it.group] ?? 'chevronRight', 14),
         h('span', { class: 'lbl', text: it.label }),
         h(
           'span',

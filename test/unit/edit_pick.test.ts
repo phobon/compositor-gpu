@@ -7,6 +7,7 @@ import {
   labelOf,
   type PickNode,
   selectorFor,
+  similarSelector,
   suggestName
 } from '../../src/editor/pick'
 
@@ -49,12 +50,18 @@ function counter(root: N): (sel: string) => number {
     if (fx !== undefined) {
       return n.attrs['data-fx'] === fx
     }
-    const m = /^([a-z0-9]+)((?:\.[\w-]+)*)(?::nth-of-type\((\d+)\))?$/.exec(seg)
+    const m =
+      /^([a-z0-9]+)((?:\.[\w-]+)*)(?:\[data-fx="([^"]*)"\])?(?::nth-of-type\((\d+)\))?$/.exec(
+        seg
+      )
     if (!m) {
       return false
     }
-    const [, tag, cls, nth] = m
+    const [, tag, cls, named, nth] = m
     if (n.tagName.toLowerCase() !== tag) {
+      return false
+    }
+    if (named !== undefined && n.attrs['data-fx'] !== named) {
       return false
     }
     for (const c of (cls ?? '').split('.').filter(Boolean)) {
@@ -108,6 +115,32 @@ test('an id or data-fx ancestor anchors the selector', () => {
     selectorFor(named.children[0] as N, counter(r2)),
     '[data-fx="hero"] > h2'
   )
+})
+
+test('a data-fx name several elements share is pinned by position', () => {
+  // ul > li[data-fx=tile-a] > a > img, li[data-fx=tile-b] > ..., twice.
+  const tile = (name: string): N =>
+    new N('LI', '', [], { 'data-fx': name }).add(
+      new N('A', '', ['grid']).add(new N('IMG', '', ['cover']))
+    )
+  const tiles = [tile('tile-a'), tile('tile-b'), tile('tile-a'), tile('tile-b')]
+  const root = new N('BODY').add(new N('UL').add(...tiles))
+  const count = counter(root)
+  const img = (tiles[2] as N).children[0]?.children[0] as N
+  const sel = selectorFor(img, count)
+  assert.equal(sel, 'li[data-fx="tile-a"]:nth-of-type(3) > a.grid > img.cover')
+  assert.equal(count(sel), 1)
+  // Like it: every tile's image.
+  assert.equal(similarSelector(img, count), '[data-fx="tile-a"] > a.grid > img.cover')
+  assert.equal(count('[data-fx="tile-a"] > a.grid > img.cover'), 2)
+  // The shared name itself.
+  assert.equal(similarSelector(tiles[0] as N, count), '[data-fx="tile-a"]')
+})
+
+test('nothing similar: null', () => {
+  const p = new N('P', '', ['lede'])
+  const root = new N('BODY').add(new N('ARTICLE').add(p))
+  assert.equal(similarSelector(p, counter(root)), null)
 })
 
 test('stops as soon as the selector is unique', () => {

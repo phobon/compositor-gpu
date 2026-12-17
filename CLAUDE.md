@@ -212,7 +212,8 @@ index.ts (the UI: toolbar, select-by-default overlay with Space or
 Preview to use the page, outlines, the tree docked left and the
 inspector right, the ⌘K palette), session.ts (config, undo, saving,
 previews: tryEffect, compare, changes, replay; `graph.inspect()`),
-cards.ts (effect cards, the hover-to-try add list), form.ts
+cards.ts (effect cards, the hover-to-try add list), glyphs.ts (a
+glyph per effect), form.ts
 (controls), edits.ts / file.ts / pick.ts / tree.ts (pure,
 unit-tested), dev_file.ts (the page's `file` through
 `compositor-gpu/vite`, `src/vite/`: `configWriter()`, a dev-only Vite
@@ -480,7 +481,8 @@ Records also carry a **local frame**: `local` (untransformed layout size) and
 shaders position quads with `xform` and evaluate SDFs/UVs in local space, so
 CSS `transform` renders as a true rotated/skewed quad. `dom/transform.ts`
 recovers the local size and translation from the computed matrix chain and
-the measured AABB (an element's linear part is the ancestors' product; the
+the measured AABB (an element's linear part is the ancestors' product,
+seeded with the transforms above the root, `ancestorsLinear`; the
 translation is solved from `getBoundingClientRect`; near-45° cases fall back
 to `offsetWidth/Height`, glyphs to the font's content height). `matrix3d` is
 flattened to 2D. Running CSS transitions/animations produce no mutation

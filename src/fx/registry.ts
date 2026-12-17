@@ -29,6 +29,9 @@ export interface EffectDef {
   readonly schema: ParamSchema
   /** `play` calls the handle's play() instead of tweening progress. */
   readonly impulse?: boolean
+  /** The editor's glyph for it, by the name of a built-in effect whose
+   * glyph fits (e.g. 'trail'); else a monogram of its label. */
+  readonly glyph?: string
   /** `el` is null for the page scope. */
   create(fx: Effects, el: Element | null): EffectHandle
 }

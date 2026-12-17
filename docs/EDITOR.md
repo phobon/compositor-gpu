@@ -458,6 +458,53 @@ new file there and the site's `src/fx/fx.config.json` kept the effect.
     `compositor-gpu:edit-replay`).
   Autosave and Copy config use the edited config, not a preview.
 
+## Deviations (E8): scoping, multi-select, glyphs, the fitted view
+
+Asked for by Ben 2026-12-17: a glitch added to one tile's image on
+phobon.io went on every tile with the same `data-fx` name.
+
+- Matches are exact by default. `selectorFor` pinned a `data-fx` name
+  that several elements share (the tiles alternate `project-tile-a` /
+  `-b`) only by the name, so the selector matched them all; such a
+  name now gets the element's tag and position
+  (`li[data-fx="project-tile-a"]:nth-of-type(3) > …`), and the session's
+  `matchFor` uses a bare `{ fx }` only when no other element carries
+  the name. The inspector's Match row says "Name shared ×N" then.
+- Wider on purpose: with one element selected, the add list's switch
+  offers "All N like it" (`similarSelector`: the shared name, else the
+  tag-and-class path without positions from the nearest id or `data-fx`
+  ancestor), previewed the same way. An effect on several elements
+  shows "Applies to N elements" with Only this one (`narrow`,
+  `moveEffect` in edits.ts). The card's ×N count was always 1 (it
+  counted the selected element's instances); it counts all now.
+- Multi-select: Shift- or ⌘-click on the page or in the tree adds or
+  removes elements; every one is outlined. The inspector lists them
+  (chips), the effects on all of them, and adds an effect to exactly
+  those (a selector per element, joined with commas).
+- Glyphs (`editor/glyphs.ts`): a line glyph per built-in effect on a
+  tile tinted by family (blur, warp, colour, light, reveal, motion) in
+  the tree (up to three per row), the cards, the add list and the
+  palette. A site's effect picks one with `EffectDef.glyph` (a built-in
+  effect's name), else shows a monogram of its label; phobon.io's
+  trails map to 'trail'.
+- The fitted view (the menu's Page section; the default): the page is
+  laid out at the window's width and `<body>` scaled into the space
+  between the panels (`transform: translateX() scale()`, its width the
+  window's, a negative bottom margin returning the height the scale
+  saves, `<html>` widened when zoomed past the space so it scrolls
+  out from under the inspector). Zoom: the bar's − / % / +, ⌘+ / ⌘− and
+  ⌘0 (fit). Media queries and `vw` see the width the page is laid out
+  at. `position: fixed` elements inside `<body>` are relative to it
+  while fitted (they scroll with the page). "Lay the page out between
+  them" is E7's push; "Panels over the page" covers it.
+- Core: the reader seeds the root's linear chain with its ancestors'
+  transforms (`ancestorsLinear` in dom/tree.ts). Before, a transform on
+  an ancestor of the root (here `<body>` over the playground's `#stage`)
+  placed boxes right (they're solved from measured rects) but drew text
+  at its unscaled size.
+- Fixed: the inspector forgot which cards were open (it looked for
+  `details.card`; the cards are `details.sec`).
+
 ## Open questions
 
 - Several region passes on one element (a blur and a reveal on the

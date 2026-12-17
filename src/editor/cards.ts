@@ -9,8 +9,9 @@ import {
   setTrigger
 } from './edits'
 import { easeName, paramRow, triggerRow } from './form'
+import { effectGlyph } from './glyphs'
 import { icon } from './icons'
-import type { EditSession } from './session'
+import type { EditSession, Target } from './session'
 
 // The editor's effect card (docs/EDITOR.md): enabled, media, remove, a
 // row per param, and the triggers, each a one-line summary that opens to
@@ -57,6 +58,9 @@ export function effectCard(
     open: boolean
     liveRows: LiveRow[]
     rebuild: () => void
+    /** The selected element, when it is one of several the effect is on:
+     * offers to narrow the effect to it. */
+    narrowTo?: Element
   }
 ): HTMLElement {
   const def = s.mods?.registry.getEffect(i.effect)
@@ -206,10 +210,15 @@ export function effectCard(
       'summary',
       { class: 'sh' },
       icon('chevronRight', 14),
+      effectGlyph(i.effect, def?.label ?? i.effect, 20, def?.glyph),
       h('span', { class: 'name', text: i.id }),
       h('span', { class: 'badge', text: i.effect }),
       opts.copies > 1
-        ? h('span', { class: 'muted', text: `×${opts.copies}` })
+        ? h('span', {
+            class: 'badge warn',
+            text: `×${opts.copies}`,
+            title: `On ${opts.copies} elements`
+          })
         : null,
       h('span', { class: 'spacer' }),
       enabled,
@@ -218,6 +227,7 @@ export function effectCard(
     h(
       'div',
       { class: 'sb' },
+      opts.copies > 1 ? scopeRow(s, i.id, opts.copies, opts.narrowTo) : null,
       h(
         'div',
         { class: 'field' },
@@ -246,24 +256,98 @@ export function effectCard(
   )
 }
 
+/** "On N elements", with a button narrowing the effect to `el`. */
+function scopeRow(
+  s: EditSession,
+  id: string,
+  n: number,
+  el: Element | undefined
+): HTMLElement {
+  const only = el
+    ? h('button', {
+        class: 'btn secondary sm',
+        type: 'button',
+        text: 'Only this one',
+        title:
+          'Keep the effect on the selected element and take it off the others'
+      })
+    : null
+  only?.addEventListener('click', (e) => {
+    e.preventDefault()
+    if (el) {
+      s.narrow(id, el)
+    }
+  })
+  return h(
+    'div',
+    { class: 'field scope' },
+    h('div', { class: 'fl' }, h('span', { class: 'flt', text: 'Applies to' })),
+    h('div', { class: 'fc' }, h('span', { text: `${n} elements` }), only)
+  )
+}
+
 /** The Add effect button and, open, the effects for `scope`: hovering
- * (or focusing) one shows it on `el` (null: the page) until the pointer
- * leaves the list; a click keeps it. */
+ * (or focusing) one shows it on the target until the pointer leaves the
+ * list; a click keeps it. `els`: the selected elements (none: the
+ * page). With one element that has look-alikes, a switch adds to all of
+ * them instead. */
 export function addList(
   s: EditSession,
   scope: 'page' | 'element',
-  el: Element | null,
+  els: readonly Element[],
   added: (id: string) => void,
   open = false
 ): HTMLElement {
   const defs = s.effectDefs(scope)
   const box = h('div', { class: 'addfx' })
+  const one = els.length === 1 ? els[0] : undefined
+  const similar = one ? s.similar(one) : null
+  let wide = false
+  const target = (): Target =>
+    scope === 'page' ? null : wide && similar ? similar : els
   const btn = h(
     'button',
     { class: 'btn primary', type: 'button' },
     icon('plus', 14),
-    scope === 'page' ? 'Add page effect' : 'Add effect'
+    scope === 'page'
+      ? 'Add page effect'
+      : els.length > 1
+        ? `Add effect to ${els.length} elements`
+        : 'Add effect'
   )
+  const scopeSeg = similar
+    ? (() => {
+        const n = (() => {
+          try {
+            return document.querySelectorAll(similar).length
+          } catch {
+            return 0
+          }
+        })()
+        const a = h('button', {
+          class: 'tab',
+          type: 'button',
+          text: 'This element',
+          'aria-pressed': 'true'
+        })
+        const b = h('button', {
+          class: 'tab',
+          type: 'button',
+          text: `All ${n} like it`,
+          title: similar,
+          'aria-pressed': 'false'
+        })
+        const set = (w: boolean): void => {
+          wide = w
+          a.setAttribute('aria-pressed', String(!w))
+          b.setAttribute('aria-pressed', String(w))
+          s.endTry()
+        }
+        a.addEventListener('click', () => set(false))
+        b.addEventListener('click', () => set(true))
+        return h('span', { class: 'tabs scopeseg' }, a, b)
+      })()
+    : null
   const filter = h('input', {
     type: 'text',
     class: 'input',
@@ -287,7 +371,7 @@ export function addList(
     box.replaceChildren(btn)
   }
   const pick = (d: (typeof defs)[number]): void => {
-    const id = s.add(d, el)
+    const id = s.add(d, target())
     close()
     if (id) {
       added(id)
@@ -306,11 +390,12 @@ export function addList(
         const b = h(
           'button',
           { class: 'additem', type: 'button', role: 'option' },
+          effectGlyph(d.id, d.label, 18, d.glyph),
           h('span', { text: d.label }),
           h('span', { class: 'aid', text: d.id })
         )
-        b.addEventListener('pointerenter', () => s.tryEffect(d, el))
-        b.addEventListener('focus', () => s.tryEffect(d, el))
+        b.addEventListener('pointerenter', () => s.tryEffect(d, target()))
+        b.addEventListener('focus', () => s.tryEffect(d, target()))
         b.addEventListener('click', () => pick(d))
         return b
       })
@@ -360,6 +445,7 @@ export function addList(
     render()
     box.replaceChildren(
       h('div', { class: 'addhead' }, filter, cancel),
+      ...(scopeSeg ? [scopeSeg] : []),
       list,
       h('p', {
         class: 'addhint',

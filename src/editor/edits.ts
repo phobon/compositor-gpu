@@ -125,6 +125,29 @@ export function removeEffect(c: FxConfig, id: string): FxConfig {
   return m
 }
 
+/** Move element effect `id` to the elements `match` finds (an entry
+ * with that match, or a new one after its old entry); unchanged when
+ * it's a page effect, missing, or already there. */
+export function moveEffect(c: FxConfig, id: string, match: Match): FxConfig {
+  const m = copy(c)
+  const groups = m.elements ?? []
+  const from = groups.findIndex((g) => g.effects.some((e) => e.id === id))
+  const g = groups[from]
+  if (!g || sameMatch(g.match, match)) {
+    return c
+  }
+  const e = g.effects.find((x) => x.id === id) as MEffect
+  g.effects = g.effects.filter((x) => x !== e)
+  const to = groups.find((x) => sameMatch(x.match, match))
+  if (to) {
+    to.effects.push(e)
+  } else {
+    groups.splice(from + 1, 0, { match, effects: [e] })
+  }
+  m.elements = groups.filter((x) => x.effects.length > 0)
+  return m
+}
+
 /** Apply `fn` to a copy of effect `id` (unchanged config if missing). */
 export function editEffect(
   c: FxConfig,

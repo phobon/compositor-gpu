@@ -3,9 +3,9 @@ import type { EffectDef } from '../fx/registry'
 import type { InspectedElement } from '../gpu/graph'
 import type { Compositor } from '../types'
 import { devRead, devWrite } from './dev_file'
-import { addEffect, History, uniqueId } from './edits'
+import { addEffect, History, moveEffect, uniqueId } from './edits'
 import { type ConfigDiff, describeDiff, diffConfigs } from './file'
-import { selectorFor, suggestName } from './pick'
+import { selectorFor, similarSelector, suggestName } from './pick'
 import { download, FileStore, upload } from './store'
 
 // What the editor (docs/EDITOR.md) works on, apart from its UI: the
@@ -34,6 +34,9 @@ const same = (a: unknown, b: unknown): boolean =>
   JSON.stringify(a) === JSON.stringify(b)
 
 export type FileState = 'none' | 'needs-permission' | 'ready' | 'warn'
+
+/** An effect's target: the page (null), elements, or a selector. */
+export type Target = Element | readonly Element[] | string | null
 const AUTOSAVE_KEY = 'compositor-gpu:edit-autosave'
 const REPLAY_KEY = 'compositor-gpu:edit-replay'
 
@@ -197,41 +200,81 @@ export class EditSession {
     }
   }
 
-  matchFor(el: Element): Match {
-    const fx = el.getAttribute('data-fx')
-    return fx ? { fx } : { selector: selectorFor(el, countOf) }
+  /** A match for exactly `els`: a `data-fx` name only they carry, else
+   * a selector for each (joined). */
+  matchFor(els: Element | readonly Element[]): Match {
+    const list = Array.isArray(els) ? els : [els as Element]
+    const first = list[0]
+    const fx = first?.getAttribute('data-fx')
+    if (
+      fx &&
+      list.every((e) => e.getAttribute('data-fx') === fx) &&
+      countOf(`[data-fx="${CSS.escape(fx)}"]`) === list.length
+    ) {
+      return { fx }
+    }
+    return { selector: list.map((e) => selectorFor(e, countOf)).join(', ') }
   }
 
-  /** Add effect `def` to `el` (null: the page); returns its id. */
-  add(def: EffectDef, el: Element | null): string | null {
+  /** A selector for the elements like `el`, when there are others. */
+  similar(el: Element): string | null {
+    return similarSelector(el, countOf)
+  }
+
+  /** Where `add` / `tryEffect` put an effect: the page (null), the
+   * elements given, or a selector (`similar`). */
+  private target(
+    to: Target,
+    def: EffectDef,
+    c: FxConfig
+  ): { match: Match | null; id: string } {
+    if (to === null) {
+      return { match: null, id: uniqueId(c, def.id) }
+    }
+    if (typeof to === 'string') {
+      return { match: { selector: to }, id: uniqueId(c, def.id) }
+    }
+    const els = Array.isArray(to) ? to : [to as Element]
+    const base = els[0] ? suggestName(els[0]) : 'element'
+    return {
+      match: this.matchFor(els),
+      id: uniqueId(c, `${base}-${def.id}`)
+    }
+  }
+
+  /** Add effect `def` (see Target); returns its id. */
+  add(def: EffectDef, to: Target): string | null {
     this.endTry()
     const live = this.live()
     if (!live) {
       return null
     }
-    const id = uniqueId(
-      live.config,
-      el ? `${suggestName(el)}-${def.id}` : def.id
-    )
-    this.commit(
-      addEffect(live.config, el ? this.matchFor(el) : null, def.id, id)
-    )
-    return id
+    const t = this.target(to, def, live.config)
+    this.commit(addEffect(live.config, t.match, def.id, t.id))
+    return t.id
+  }
+
+  /** Move effect `id` onto `el` alone (it matched several). */
+  narrow(id: string, el: Element): void {
+    const live = this.live()
+    if (live) {
+      this.commit(moveEffect(live.config, id, this.matchFor(el)))
+    }
   }
 
   // Previews: none of them is an edit (no undo step, draft or save).
 
-  /** Show `def` on `el` (null: the page) until endTry() or add(). */
-  tryEffect(def: EffectDef, el: Element | null): void {
+  /** Show `def` (see Target) until endTry() or add(). */
+  tryEffect(def: EffectDef, to: Target): void {
     const live = this.live()
     if (!live) {
       return
     }
     this.endCompare()
     const before = this.trial?.before ?? live.config
-    const id = uniqueId(before, el ? `${suggestName(el)}-${def.id}` : def.id)
-    this.trial = { before, id }
-    live.update(addEffect(before, el ? this.matchFor(el) : null, def.id, id))
+    const t = this.target(to, def, before)
+    this.trial = { before, id: t.id }
+    live.update(addEffect(before, t.match, def.id, t.id))
   }
 
   get trying(): boolean {

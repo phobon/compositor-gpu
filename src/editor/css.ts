@@ -1,4 +1,5 @@
 import { UI_BASE, UI_TOKENS } from '../util/ui_css'
+import { GLYPH_CSS } from './glyphs'
 
 // The editor's styles (in its shadow root), on the tools' shared look
 // (util/ui_css.ts).
@@ -15,6 +16,7 @@ ${UI_TOKENS}  --lw: 280px;
 .note { color: var(--danger); margin: 0; }
 .empty { color: var(--muted-fg); margin: 0; padding: 4px 0; }
 ${UI_BASE}
+${GLYPH_CSS}
 /* Page overlays. Everything is at the top z-index (a WebGPU canvas at
    the one below can still paint over equal-z content); DOM order puts
    the overlays under the bar and panels. */
@@ -78,6 +80,14 @@ ${UI_BASE}
   background: rgb(17 17 19); box-shadow: 0 1px 0 var(--ring-1); white-space: nowrap;
   overflow: hidden; }
 .toolbar .spacer { flex: 1; min-width: 8px; }
+.zoom { display: inline-flex; align-items: center; gap: 0; margin-left: 6px;
+  padding: 0 2px; border-radius: var(--r-md); background: var(--muted); }
+.zoom[hidden] { display: none; }
+.zoom .btn { color: var(--muted-fg); }
+.zoomlbl { appearance: none; min-width: 48px; height: 24px; border: 0; border-radius: 4px;
+  background: none; color: var(--fg-2); font: 500 11.5px var(--mono); cursor: pointer; }
+.zoomlbl:hover { background: var(--hover); color: var(--fg); }
+.zoomlbl[aria-pressed="true"] { color: var(--brand); }
 .brand { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px 0 4px;
   font-weight: 600; color: var(--fg); }
 .brand .i { color: var(--brand); }
@@ -206,6 +216,16 @@ ${UI_BASE}
   font: 11.5px var(--mono); }
 .tc { display: flex; gap: 4px; flex: none; margin-left: auto; }
 .tc .badge { height: 18px; padding: 0 5px; font-size: 10.5px; }
+.tc { align-items: center; }
+.selchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.selchip { display: inline-flex; align-items: center; gap: 2px; height: 24px;
+  padding: 0 2px 0 8px; border-radius: var(--r-sm); cursor: pointer;
+  background: rgb(139 124 246 / 0.14); box-shadow: inset 0 0 0 1px rgb(139 124 246 / 0.35);
+  font: 11px var(--mono); color: var(--fg); }
+.scopeseg { align-self: stretch; }
+.scopeseg .tab { flex: 1; justify-content: center; height: 26px; font-size: 12px; }
+.field.scope .fc { gap: 8px; }
+.sh .glyph { margin-right: -2px; }
 .badge.fx { background: rgb(139 124 246 / 0.2); color: #cbc2ff; }
 .tempty { margin: 0; padding: 16px 8px; color: var(--muted-fg); }
 .pop { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;

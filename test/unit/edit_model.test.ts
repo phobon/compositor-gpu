@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   addEffect,
+  moveEffect,
   findEffect,
   History,
   removeEffect,
@@ -80,4 +81,28 @@ test('undo and redo; a drag coalesces', () => {
   assert.deepEqual(h.redo(c1), c3)
   h.push(c3, undefined, 6000)
   assert.equal(h.canRedo, false, 'a new change drops redo')
+})
+
+test('moving an effect narrows it to another match', () => {
+  const all = { selector: '[data-fx="tile"] img' }
+  const one = { selector: 'li:nth-of-type(3) img' }
+  let c: FxConfig = addEffect({ version: 1 }, all, 'glitchSlices', 'g')
+  c = addEffect(c, all, 'blur', 'b')
+  c = moveEffect(c, 'g', one)
+  assert.deepEqual(c.elements, [
+    { match: all, effects: [{ id: 'b', effect: 'blur' }] },
+    { match: one, effects: [{ id: 'g', effect: 'glitchSlices' }] }
+  ])
+  // The last effect out takes its entry with it.
+  c = moveEffect(c, 'b', one)
+  assert.deepEqual(c.elements, [
+    {
+      match: one,
+      effects: [
+        { id: 'g', effect: 'glitchSlices' },
+        { id: 'b', effect: 'blur' }
+      ]
+    }
+  ])
+  assert.equal(moveEffect(c, 'nope', all), c)
 })

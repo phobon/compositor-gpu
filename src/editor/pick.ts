@@ -20,28 +20,35 @@ const GENERATED = /^(css|sc|jsx|svelte|emotion)-|__|[A-Za-z]*\d{3,}|^_/
 const stableClasses = (n: PickNode): string[] =>
   [...n.classList].filter((c) => IDENT.test(c) && !GENERATED.test(c))
 
-const segment = (n: PickNode): string => {
-  const tag = n.tagName.toLowerCase()
-  let seg =
-    tag +
-    stableClasses(n)
-      .slice(0, 2)
-      .map((c) => `.${c}`)
-      .join('')
+const nth = (n: PickNode): string => {
   const p = n.parentElement
   if (p) {
     const same = Array.from(p.children).filter((c) => c.tagName === n.tagName)
     if (same.length > 1) {
-      seg += `:nth-of-type(${same.indexOf(n) + 1})`
+      return `:nth-of-type(${same.indexOf(n) + 1})`
     }
   }
-  return seg
+  return ''
+}
+
+const segment = (n: PickNode, withNth = true): string =>
+  n.tagName.toLowerCase() +
+  stableClasses(n)
+    .slice(0, 2)
+    .map((c) => `.${c}`)
+    .join('') +
+  (withNth ? nth(n) : '')
+
+const fxAttr = (n: PickNode): string | null => {
+  const fx = n.getAttribute('data-fx')
+  return fx && !/["\\]/.test(fx) ? `[data-fx="${fx}"]` : null
 }
 
 /**
  * A selector matching `el` alone (`count(sel)` tells how many elements
  * one matches), walking up until it is unique: an id or `data-fx`
- * ancestor anchors it, else it grows toward `body`.
+ * ancestor anchors it, else it grows toward `body`. A `data-fx` name
+ * that several elements share is pinned by tag and position.
  */
 export function selectorFor(
   el: PickNode,
@@ -50,11 +57,11 @@ export function selectorFor(
   const parts: string[] = []
   for (let n: PickNode | null = el; n; n = n.parentElement) {
     const tag = n.tagName.toLowerCase()
-    const fx = n.getAttribute('data-fx')
+    const fx = fxAttr(n)
     if (n.id && IDENT.test(n.id)) {
       parts.unshift(`#${n.id}`)
-    } else if (fx && !/["\\]/.test(fx)) {
-      parts.unshift(`[data-fx="${fx}"]`)
+    } else if (fx) {
+      parts.unshift(count(fx) === 1 ? fx : `${tag}${fx}${nth(n)}`)
     } else if (tag === 'html') {
       break
     } else {
@@ -66,6 +73,40 @@ export function selectorFor(
     }
   }
   return parts.join(' > ')
+}
+
+/**
+ * A selector for the elements like `el`: its `data-fx` name when others
+ * share it, else its path of tags and classes (no positions) from the
+ * nearest id or `data-fx` ancestor. Null when only `el` matches.
+ */
+export function similarSelector(
+  el: PickNode,
+  count: (sel: string) => number
+): string | null {
+  const own = fxAttr(el)
+  if (own) {
+    return count(own) > 1 ? own : null
+  }
+  const parts: string[] = []
+  for (let n: PickNode | null = el; n; n = n.parentElement) {
+    const tag = n.tagName.toLowerCase()
+    const fx = fxAttr(n)
+    if (n !== el && n.id && IDENT.test(n.id)) {
+      parts.unshift(`#${n.id}`)
+      break
+    }
+    if (fx) {
+      parts.unshift(fx)
+      break
+    }
+    if (tag === 'html' || tag === 'body') {
+      break
+    }
+    parts.unshift(segment(n, false))
+  }
+  const sel = parts.join(' > ')
+  return parts.length && count(sel) > 1 ? sel : null
 }
 
 const slug = (s: string): string =>
